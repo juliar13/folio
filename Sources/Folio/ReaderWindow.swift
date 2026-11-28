@@ -23,6 +23,9 @@ struct ReaderWindow: View {
     @Bindable var navigation: ReaderNavigation
     let shortcuts: ReaderShortcuts
     @Binding var showsSidebar: Bool
+    @AppStorage("ReaderSidebarWidth") private var preferredSidebarWidth: Double?
+    @AppStorage("ReaderArticleListWidth") private var preferredListWidth: Double?
+    @State private var paneDrag: (divider: ReaderPaneWidths.Divider, translation: CGFloat)?
     @State private var scope: ReaderScope = .all
     @State private var query = ""
     @State private var sortOrder: ReaderArticleOrder = .newest
@@ -83,49 +86,7 @@ struct ReaderWindow: View {
 
     var body: some View {
         let palette = FolioPalette(colorScheme)
-        GeometryReader { geometry in
-            let sidebarWidth = min(234, max(194, geometry.size.width * 0.175))
-            let listWidth = min(390, max(292, geometry.size.width * 0.28))
-            HStack(spacing: 0) {
-                if showsSidebar {
-                    LibrarySidebar(
-                        library: library, scope: scope, select: selectScope,
-                        add: { navigation.dialog = .add },
-                        refresh: { _ = refreshFeeds() },
-                        editCategory: { navigation.dialog = .category($0) },
-                        removeFeed: { removal = .feed($0) },
-                        removeSamples: { removal = .samples },
-                        collapsedCategories: $collapsedCategories,
-                        categoriesShowingFeedsWithoutUnread: $categoriesShowingFeedsWithoutUnread
-                    )
-                    .frame(width: sidebarWidth)
-                    paneDivider(palette)
-                }
-                ArticleListPane(
-                    title: scopeTitle, scope: scope, articles: listedArticles,
-                    sources: sourceByID, selectedID: selection.id, searchRequest: navigation.searchRequest,
-                    query: $query, sortOrder: $sortOrder, searchFocused: $searchFocused,
-                    select: open, toggleRead: toggleRead, toggleSaved: { library.toggleSaved($0.id) },
-                    markAllRead: { library.markAllRead(in: scope) },
-                    editCategory: { navigation.dialog = .category($0) },
-                    removeFeed: { removal = .feed($0) }
-                )
-                .frame(width: listWidth)
-                paneDivider(palette)
-                let readerArticle = selection.openID == nil ? nil : selectedArticle
-                ArticleReaderView(
-                    article: readerArticle,
-                    subscription: readerArticle.flatMap { sourceByID[$0.subscriptionID] },
-                    summaries: library.articleSummaries,
-                    onGoBack: historyAction(.back),
-                    onGoForward: historyAction(.forward),
-                    onToggleRead: { if let readerArticle { toggleRead(readerArticle) } },
-                    onToggleSaved: { if let readerArticle { library.toggleSaved(readerArticle.id) } }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.paper)
-            }
-        }
+        panes(palette)
         .background(palette.paper)
         .background {
             ReaderShortcutMonitor(shortcuts: shortcuts, isEnabled: acceptsShortcuts,
@@ -186,6 +147,57 @@ struct ReaderWindow: View {
         }
     }
 
+    private func panes(_ palette: FolioPalette) -> some View {
+        GeometryReader { geometry in
+            let baseWidths = ReaderPaneWidths(
+                windowWidth: geometry.size.width, showsSidebar: showsSidebar,
+                preferredSidebar: preferredSidebarWidth.map { CGFloat($0) },
+                preferredList: preferredListWidth.map { CGFloat($0) }
+            )
+            let widths = paneDrag.map { baseWidths.resized($0.divider, by: $0.translation) } ?? baseWidths
+            HStack(spacing: 0) {
+                if showsSidebar {
+                    LibrarySidebar(
+                        library: library, scope: scope, select: selectScope,
+                        add: { navigation.dialog = .add },
+                        refresh: { _ = refreshFeeds() },
+                        editCategory: { navigation.dialog = .category($0) },
+                        removeFeed: { removal = .feed($0) },
+                        removeSamples: { removal = .samples },
+                        collapsedCategories: $collapsedCategories,
+                        categoriesShowingFeedsWithoutUnread: $categoriesShowingFeedsWithoutUnread
+                    )
+                    .frame(width: widths.sidebar)
+                    paneDivider(.sidebar, widths: baseWidths, palette: palette)
+                }
+                ArticleListPane(
+                    title: scopeTitle, scope: scope, articles: listedArticles,
+                    sources: sourceByID, selectedID: selection.id, searchRequest: navigation.searchRequest,
+                    query: $query, sortOrder: $sortOrder, searchFocused: $searchFocused,
+                    select: open, toggleRead: toggleRead, toggleSaved: { library.toggleSaved($0.id) },
+                    markAllRead: { library.markAllRead(in: scope) },
+                    editCategory: { navigation.dialog = .category($0) },
+                    removeFeed: { removal = .feed($0) }
+                )
+                .frame(width: widths.list)
+                paneDivider(.list, widths: baseWidths, palette: palette)
+                let readerArticle = selection.openID == nil ? nil : selectedArticle
+                ArticleReaderView(
+                    article: readerArticle,
+                    subscription: readerArticle.flatMap { sourceByID[$0.subscriptionID] },
+                    summaries: library.articleSummaries,
+                    onGoBack: historyAction(.back),
+                    onGoForward: historyAction(.forward),
+                    onToggleRead: { if let readerArticle { toggleRead(readerArticle) } },
+                    onToggleSaved: { if let readerArticle { library.toggleSaved(readerArticle.id) } }
+                )
+                .frame(width: widths.reader)
+                .frame(maxHeight: .infinity)
+                .background(palette.paper)
+            }
+        }
+    }
+
     private func importOPML(_ selection: Result<URL, any Error>) {
         do {
             let url = try selection.get()
@@ -199,8 +211,21 @@ struct ReaderWindow: View {
         }
     }
 
-    private func paneDivider(_ palette: FolioPalette) -> some View {
-        Rectangle().fill(palette.line).frame(width: 1).accessibilityHidden(true)
+    private func paneDivider(_ divider: ReaderPaneWidths.Divider, widths: ReaderPaneWidths, palette: FolioPalette) -> some View {
+        let sidebarDivider = divider == .sidebar
+        return ReaderPaneDivider(
+            label: sidebarDivider ? "サイドバーの幅" : "記事一覧の幅", line: palette.line,
+            left: sidebarDivider ? palette.sidebar : palette.list, right: sidebarDivider ? palette.list : palette.paper
+        ) { translation, finished in
+            if finished {
+                paneDrag = nil
+                let resized = widths.resized(divider, by: translation)
+                if resized.sidebar != widths.sidebar { preferredSidebarWidth = Double(resized.sidebar) }
+                if resized.list != widths.list { preferredListWidth = Double(resized.list) }
+            } else {
+                paneDrag = (divider, translation)
+            }
+        }
     }
 
     private func selectScope(_ destination: ReaderScope) {
