@@ -35,12 +35,15 @@ public final class ReaderLibrary {
 
     private let fileURL: URL?
     private let client: any FeedLoading
+    public let articleSummaries: ArticleSummaryStore?
     private var canWrite = true
     private var pendingURLs: Set<URL> = []
 
-    public init(fileURL: URL? = nil, initial: LibrarySnapshot = .init(), client: any FeedLoading) {
+    public init(fileURL: URL? = nil, initial: LibrarySnapshot = .init(), client: any FeedLoading,
+                articleSummaries: ArticleSummaryStore? = nil) {
         self.fileURL = fileURL
         self.client = client
+        self.articleSummaries = articleSummaries
         self.snapshot = initial
 
         guard let fileURL else { return }
@@ -53,6 +56,11 @@ public final class ReaderLibrary {
             canWrite = false
             persistenceError = "ライブラリを開けませんでした。\(error.localizedDescription)"
         }
+    }
+
+    public func startArticleSummaries() {
+        guard canWrite, let articleSummaries else { return }
+        articleSummaries.schedule(snapshot.articles, subscriptions: Set(snapshot.subscriptions.map(\.id)))
     }
 
     @discardableResult
@@ -83,11 +91,13 @@ public final class ReaderLibrary {
         Self.merge(feed.document.entries, into: &updated.articles, for: subscription.id,
                    indices: &articleIndices, receivedAt: Date())
         try commit(updated)
+        startArticleSummaries()
         return subscription
     }
 
     public func refresh() async {
         guard !isRefreshing, canWrite else { return }
+        defer { if !Task.isCancelled { startArticleSummaries() } }
         errorMessage = nil
         let requests = snapshot.subscriptions.compactMap { subscription in
             subscription.url.map { (id: subscription.id, url: $0) }
@@ -247,7 +257,7 @@ public final class ReaderLibrary {
         var updated = snapshot
         updated.subscriptions.removeAll { ids.contains($0.id) }
         updated.articles.removeAll { ids.contains($0.subscriptionID) }
-        try? commit(updated)
+        if (try? commit(updated)) != nil { startArticleSummaries() }
     }
 
     public func setCategory(_ category: String, for id: UUID) {
@@ -346,7 +356,7 @@ public final class ReaderLibrary {
         }
     }
 
-    private nonisolated static func newestFirst(_ lhs: Article, _ rhs: Article) -> Bool {
+    nonisolated static func newestFirst(_ lhs: Article, _ rhs: Article) -> Bool {
         let left = lhs.entry.publishedAt ?? lhs.receivedAt
         let right = rhs.entry.publishedAt ?? rhs.receivedAt
         if left != right { return left > right }

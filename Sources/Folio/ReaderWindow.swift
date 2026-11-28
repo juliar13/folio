@@ -87,6 +87,7 @@ struct ReaderWindow: View {
                 ArticleReaderView(
                     article: selectedArticle,
                     subscription: selectedArticle.flatMap { sourceByID[$0.subscriptionID] },
+                    summaries: library.articleSummaries,
                     onToggleRead: { if let selectedArticle { toggleRead(selectedArticle) } },
                     onToggleSaved: { if let selectedArticle { library.toggleSaved(selectedArticle.id) } }
                 )
@@ -96,7 +97,10 @@ struct ReaderWindow: View {
         }
         .background(palette.paper)
         .background { ReaderShortcutMonitor(handle: handleShortcut).accessibilityHidden(true) }
-        .task { await refreshWhileOpen() }
+        .task {
+            library.startArticleSummaries()
+            await refreshWhileOpen()
+        }
         .fileImporter(
             isPresented: $navigation.isImportingOPML,
             allowedContentTypes: [OPMLFile.contentType, UTType(filenameExtension: "opml") ?? .xml, .xml],

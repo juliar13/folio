@@ -5,25 +5,20 @@ import SwiftUI
 struct ArticleReaderView: View {
     var article: Article?
     var subscription: Subscription?
+    let summaries: ArticleSummaryStore?
     let onToggleRead: () -> Void
     let onToggleSaved: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    @State private var heldSummary: (articleID: String, points: [String]?)?
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
 
             if let article {
-                ScrollView {
-                    articlePage(article)
-                        .frame(maxWidth: 660, alignment: .leading)
-                        .padding(.horizontal, 38)
-                        .padding(.top, 39)
-                        .padding(.bottom, 52)
-                        .frame(maxWidth: .infinity, alignment: .top)
-                }
+                readerScroll(for: article)
                 .id(article.id)
                 .accessibilityIdentifier("article.reader")
             } else {
@@ -31,6 +26,29 @@ struct ArticleReaderView: View {
             }
         }
         .background(palette.paper)
+        .onChange(of: article?.id) { heldSummary = nil }
+    }
+
+    @ViewBuilder
+    private func readerScroll(for article: Article) -> some View {
+        let scroll = ScrollView {
+            articlePage(article)
+                .frame(maxWidth: 660, alignment: .leading)
+                .padding(.horizontal, 38)
+                .padding(.top, 39)
+                .padding(.bottom, 52)
+                .frame(maxWidth: .infinity, alignment: .top)
+        }
+        if #available(macOS 15, *) {
+            scroll.onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y > geometry.contentInsets.top + 24
+            } action: { _, isReading in
+                // Hold the header layout while someone is reading further down the page.
+                heldSummary = isReading ? (article.id, summaries?.points(for: article.id)) : nil
+            }
+        } else {
+            scroll
+        }
     }
 
     private var toolbar: some View {
@@ -111,6 +129,12 @@ struct ArticleReaderView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
 
+            let points = heldSummary?.articleID == article.id ? heldSummary?.points : summaries?.points(for: article.id)
+            if let points {
+                generatedSummary(points)
+                    .padding(.top, 18)
+            }
+
             if showsSummary {
                 Text(summary)
                     .font(.system(size: 15))
@@ -149,6 +173,29 @@ struct ArticleReaderView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+    }
+
+    private func generatedSummary(_ points: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("AI要約")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .accessibilityAddTraits(.isHeader)
+
+            ForEach(Array(points.enumerated()), id: \.offset) { _, point in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("•").foregroundStyle(palette.accent).accessibilityHidden(true)
+                    Text(verbatim: point).foregroundStyle(palette.ink)
+                }
+                .font(.system(size: 13))
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("article.summary")
     }
 
     private func sourceLine(_ article: Article) -> some View {

@@ -4,14 +4,20 @@ import SwiftUI
 
 @main
 struct FolioApp: App {
+    private static let libraryDirectory = URL.applicationSupportDirectory
+        .appending(path: "Folio", directoryHint: .isDirectory)
+
     @State private var navigation = ReaderNavigation()
     @State private var shortcuts = ReaderShortcuts()
     @State private var library = ReaderLibrary(
-        fileURL: URL.applicationSupportDirectory
-            .appending(path: "Folio", directoryHint: .isDirectory)
-            .appending(path: "Library.json"),
+        fileURL: FolioApp.libraryDirectory.appending(path: "Library.json"),
         initial: DemoLibrary.make(),
-        client: FeedClient()
+        client: FeedClient(),
+        articleSummaries: ArticleSummaryStore(
+            directory: FolioApp.libraryDirectory.appending(path: "ArticleSummaries", directoryHint: .isDirectory),
+            isAvailable: AppleArticleSummary.isAvailable,
+            generate: AppleArticleSummary.generate
+        )
     )
 
     var body: some Scene {
