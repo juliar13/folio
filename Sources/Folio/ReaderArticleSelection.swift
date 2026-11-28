@@ -1,14 +1,22 @@
 import FolioCore
 
+enum ReaderHistoryDirection {
+    case back, forward
+}
+
 @MainActor
 struct ReaderArticleSelection {
     private(set) var id: String?
     private(set) var openID: String?
     private var hiddenID: String?
+    private var history: [String]
+    private var historyIndex: Int
 
     init(openID: String? = nil) {
         id = openID
         self.openID = openID
+        history = openID.map { [$0] } ?? []
+        historyIndex = history.count - 1
     }
 
     func article(in library: ReaderLibrary) -> Article? {
@@ -17,10 +25,55 @@ struct ReaderArticleSelection {
     }
 
     mutating func select(_ article: Article, opening: Bool, in library: ReaderLibrary) {
+        if opening, historyIndex < 0 || history[historyIndex] != article.id {
+            history.removeLast(history.count - historyIndex - 1)
+            history.append(article.id)
+            historyIndex = history.count - 1
+        }
+        show(article, opening: opening, in: library)
+    }
+
+    mutating func clear() {
+        id = nil
+        openID = nil
+        hiddenID = nil
+    }
+
+    func canNavigateHistory(_ direction: ReaderHistoryDirection, in library: ReaderLibrary) -> Bool {
+        historyDestination(direction, in: library) != nil
+    }
+
+    mutating func navigateHistory(_ direction: ReaderHistoryDirection, in library: ReaderLibrary) -> Bool {
+        guard let destination = historyDestination(direction, in: library) else { return false }
+        historyIndex = destination.index
+        show(destination.article, opening: true, in: library)
+        return true
+    }
+
+    private mutating func show(_ article: Article, opening: Bool, in library: ReaderLibrary) {
         id = article.id
         openID = opening ? article.id : nil
         hiddenID = nil
         if opening { library.markRead(article.id) }
+    }
+
+    private func historyDestination(_ direction: ReaderHistoryDirection, in library: ReaderLibrary)
+        -> (index: Int, article: Article)? {
+        let candidates: StrideTo<Int>
+        switch direction {
+        case .back:
+            // When the reader is empty, Back first reopens the last article.
+            let start = openID == nil ? historyIndex : historyIndex - 1
+            candidates = stride(from: start, to: -1, by: -1)
+        case .forward:
+            candidates = stride(from: historyIndex + 1, to: history.count, by: 1)
+        }
+        for index in candidates {
+            if let article = library.snapshot.articles.first(where: { $0.id == history[index] }) {
+                return (index, article)
+            }
+        }
+        return nil
     }
 
     mutating func move(_ direction: ReaderArticleDirection, opening: Bool, in scope: ReaderScope,
@@ -40,7 +93,7 @@ struct ReaderArticleSelection {
 
     mutating func hide(in scope: ReaderScope, library: ReaderLibrary) -> Bool {
         guard let id, library.markReadAndHide(id, in: scope) else { return false }
-        self = .init()
+        clear()
         hiddenID = id
         return true
     }

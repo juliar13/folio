@@ -6,6 +6,8 @@ struct ArticleReaderView: View {
     var article: Article?
     var subscription: Subscription?
     let summaries: ArticleSummaryStore?
+    var onGoBack: (() -> Void)?
+    var onGoForward: (() -> Void)?
     let onToggleRead: () -> Void
     let onToggleSaved: () -> Void
 
@@ -53,6 +55,11 @@ struct ArticleReaderView: View {
 
     private var toolbar: some View {
         HStack(spacing: 9) {
+            HStack(spacing: 4) {
+                historyButton("戻る", symbol: "chevron.left", identifier: "article.historyBack", action: onGoBack)
+                historyButton("進む", symbol: "chevron.right", identifier: "article.historyForward", action: onGoForward)
+            }
+
             Text("ライブラリ")
                 .foregroundStyle(palette.muted)
 
@@ -111,6 +118,14 @@ struct ArticleReaderView: View {
                 .frame(height: 1)
                 .accessibilityHidden(true)
         }
+    }
+
+    private func historyButton(_ label: String, symbol: String, identifier: String, action: (() -> Void)?) -> some View {
+        ReaderToolbarButton(symbol: symbol, label: label, color: palette.muted, identifier: identifier) {
+            action?()
+        }
+        .disabled(action == nil)
+        .opacity(action == nil ? 0.4 : 1)
     }
 
     private func articlePage(_ article: Article) -> some View {

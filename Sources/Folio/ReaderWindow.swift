@@ -62,7 +62,11 @@ struct ReaderWindow: View {
     }
 
     private var acceptsShortcuts: Bool {
-        !searchFocused && navigation.dialog == nil && removal == nil && opmlMessage == nil
+        !searchFocused && acceptsHistoryNavigation
+    }
+
+    private var acceptsHistoryNavigation: Bool {
+        navigation.dialog == nil && removal == nil && opmlMessage == nil
             && !navigation.isImportingOPML && !navigation.isExportingOPML
     }
 
@@ -113,6 +117,8 @@ struct ReaderWindow: View {
                     article: readerArticle,
                     subscription: readerArticle.flatMap { sourceByID[$0.subscriptionID] },
                     summaries: library.articleSummaries,
+                    onGoBack: historyAction(.back),
+                    onGoForward: historyAction(.forward),
                     onToggleRead: { if let readerArticle { toggleRead(readerArticle) } },
                     onToggleSaved: { if let readerArticle { library.toggleSaved(readerArticle.id) } }
                 )
@@ -122,7 +128,8 @@ struct ReaderWindow: View {
         }
         .background(palette.paper)
         .background {
-            ReaderShortcutMonitor(shortcuts: shortcuts, isEnabled: acceptsShortcuts, handle: handleShortcut)
+            ReaderShortcutMonitor(shortcuts: shortcuts, isEnabled: acceptsShortcuts,
+                                  handle: handleShortcut, handleHistory: navigateHistory)
                 .accessibilityHidden(true)
         }
         .task {
@@ -201,7 +208,7 @@ struct ReaderWindow: View {
         guard scope != destination else { return }
         scope = destination
         if !listedArticles.contains(where: { $0.id == selection.id }) {
-            selection = .init()
+            selection.clear()
         }
     }
 
@@ -219,6 +226,17 @@ struct ReaderWindow: View {
     private func open(_ article: Article) {
         searchFocused = false
         selection.select(article, opening: true, in: library)
+    }
+
+    private func historyAction(_ direction: ReaderHistoryDirection) -> (() -> Void)? {
+        guard selection.canNavigateHistory(direction, in: library) else { return nil }
+        return { _ = navigateHistory(direction) }
+    }
+
+    private func navigateHistory(_ direction: ReaderHistoryDirection) -> Bool {
+        guard acceptsHistoryNavigation, selection.navigateHistory(direction, in: library) else { return false }
+        searchFocused = false
+        return true
     }
 
     private func handleShortcut(_ action: ReaderShortcut) -> Bool {
@@ -303,6 +321,6 @@ struct ReaderWindow: View {
         case .category(let name) where !library.categories.contains(name): selectScope(.all)
         default: break
         }
-        if selectedArticle == nil { selection = .init() }
+        if selectedArticle == nil { selection.clear() }
     }
 }

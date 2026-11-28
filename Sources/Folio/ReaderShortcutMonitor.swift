@@ -6,6 +6,7 @@ struct ReaderShortcutMonitor: NSViewRepresentable {
     let shortcuts: ReaderShortcuts
     let isEnabled: Bool
     let handle: (ReaderShortcut) -> Bool
+    let handleHistory: (ReaderHistoryDirection) -> Bool
 
     func makeNSView(context: Context) -> MonitorView {
         MonitorView()
@@ -15,6 +16,7 @@ struct ReaderShortcutMonitor: NSViewRepresentable {
         nsView.shortcuts = shortcuts
         nsView.isEnabled = isEnabled
         nsView.handle = handle
+        nsView.handleHistory = handleHistory
     }
 
     static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
@@ -38,12 +40,22 @@ struct ReaderShortcutMonitor: NSViewRepresentable {
         }
     }
 
+    static func historyDirection(from event: NSEvent) -> ReaderHistoryDirection? {
+        guard event.type == .otherMouseDown else { return nil }
+        switch event.buttonNumber {
+        case 3: return .back
+        case 4: return .forward
+        default: return nil
+        }
+    }
+
     final class MonitorView: NSView {
         var shortcuts: ReaderShortcuts?
         var isEnabled = true {
             didSet { if !isEnabled { sequence.reset() } }
         }
         var handle: ((ReaderShortcut) -> Bool)?
+        var handleHistory: ((ReaderHistoryDirection) -> Bool)?
         private var monitor: Any?
         private var sequence = ReaderShortcutSequence()
         private weak var lastResponder: NSResponder?
@@ -66,7 +78,7 @@ struct ReaderShortcutMonitor: NSViewRepresentable {
                 return
             }
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown]) { [weak self] event in
                 guard let self else { return event }
                 return self.dispatch(event)
             }
@@ -84,6 +96,12 @@ struct ReaderShortcutMonitor: NSViewRepresentable {
 
         private func dispatch(_ event: NSEvent) -> NSEvent? {
             guard let window, event.window === window, window.isKeyWindow else { return event }
+            if event.type == .otherMouseDown {
+                guard window.attachedSheet == nil, NSApp.modalWindow == nil,
+                      let direction = ReaderShortcutMonitor.historyDirection(from: event) else { return event }
+                sequence.reset()
+                return handleHistory?(direction) == true ? nil : event
+            }
             let responder = window.firstResponder
             if responder !== lastResponder {
                 sequence.reset()
