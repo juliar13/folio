@@ -190,14 +190,13 @@ private extension ReaderArticleOrder {
     }
 }
 
-private struct ArticleListRow: View {
+struct ArticleListRow: View {
     @Environment(\.colorScheme) private var colorScheme
     let article: Article
     let source: Subscription?
     let selected: Bool
     let open: () -> Void
 
-    private var palette: FolioPalette { FolioPalette(colorScheme) }
     private static let shortDate: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
@@ -206,6 +205,11 @@ private struct ArticleListRow: View {
     }()
 
     var body: some View {
+        let palette = FolioPalette(colorScheme)
+        let detailColor = article.isRead ? palette.readRowDetail : palette.muted
+        let readFill = selected ? palette.readRowSelected : palette.readRow
+        let unreadFill = selected ? palette.selected : Color.clear
+
         Button(action: open) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
@@ -220,18 +224,18 @@ private struct ArticleListRow: View {
                     }
                     Text(dateLabel).font(.system(size: 10, weight: .medium)).monospacedDigit()
                 }
-                .foregroundStyle(palette.muted)
+                .foregroundStyle(detailColor)
 
                 HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(article.entry.title)
-                            .font(.system(size: 14, weight: article.isRead && !selected ? .medium : .semibold))
-                            .foregroundStyle(palette.ink)
+                            .font(.system(size: 14, weight: article.isRead ? .medium : .semibold))
+                            .foregroundStyle(article.isRead ? palette.readRowTitle : palette.ink)
                             .lineLimit(2)
                         if !article.entry.summary.isEmpty {
                             Text(article.entry.summary)
                                 .font(.system(size: 11))
-                                .foregroundStyle(palette.muted)
+                                .foregroundStyle(detailColor)
                                 .lineLimit(2)
                                 .lineSpacing(2)
                         }
@@ -262,7 +266,11 @@ private struct ArticleListRow: View {
                 }
             }
         }
-        .buttonStyle(FolioHoverStyle(fill: selected ? palette.selected : .clear, hover: palette.accentSoft, radius: 8))
+        .buttonStyle(FolioHoverStyle(
+            fill: article.isRead ? readFill : unreadFill,
+            hover: article.isRead ? palette.readRowSelected : palette.accentSoft,
+            radius: 8
+        ))
         .accessibilityValue(article.isRead ? "既読" : "未読")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

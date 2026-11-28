@@ -8,6 +8,7 @@ let package = Package(
     targets: [
         .target(name: "FolioCore"),
         .executableTarget(name: "Folio", dependencies: ["FolioCore"], resources: [.process("Resources")]),
-        .testTarget(name: "FolioCoreTests", dependencies: ["FolioCore"])
+        .testTarget(name: "FolioCoreTests", dependencies: ["FolioCore"]),
+        .testTarget(name: "FolioTests", dependencies: ["Folio", "FolioCore"])
     ]
 )

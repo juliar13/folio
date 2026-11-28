@@ -4,6 +4,7 @@ import SwiftUI
 struct FolioPalette {
     let paper, sidebar, list, ink, muted, faint, line: Color
     let accent, accentSoft, selected, buttonFill, buttonText, surface: Color
+    let readRow, readRowSelected, readRowTitle, readRowDetail: Color
     let isDark: Bool
 
     init(_ scheme: ColorScheme) {
@@ -21,6 +22,10 @@ struct FolioPalette {
         buttonFill = Color(hex: isDark ? 0xA8D5AE : 0x204E3E)
         buttonText = Color(hex: isDark ? 0x13291C : 0xFFFFFF)
         surface = Color(hex: isDark ? 0x26332B : 0xFCFCF8)
+        readRow = Color(hex: isDark ? 0x2C312E : 0xEEEFEA)
+        readRowSelected = Color(hex: isDark ? 0x3A413C : 0xE0E4DF)
+        readRowTitle = Color(hex: isDark ? 0xBEC7C0 : 0x56605A)
+        readRowDetail = Color(hex: isDark ? 0xAEB9B0 : 0x5B655E)
     }
 
     func feedColors(_ tint: FeedTint) -> (foreground: Color, background: Color) {
