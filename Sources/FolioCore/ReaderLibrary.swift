@@ -174,17 +174,37 @@ public final class ReaderLibrary {
         OPMLWriter.encode(snapshot.subscriptions)
     }
 
-    public func articles(in scope: ReaderScope, search: String = "") -> [Article] {
+    public func articles(in scope: ReaderScope, search: String = "", order: ReaderArticleOrder = .newest) -> [Article] {
+        articles(in: scope, search: search, order: order, includingRead: [])
+    }
+
+    private func articles(in scope: ReaderScope, search: String, order: ReaderArticleOrder,
+                          includingRead: Set<String>) -> [Article] {
         let subscriptionIDs = subscriptionIDs(in: scope)
         let terms = search.split(whereSeparator: \.isWhitespace)
         let titles = Dictionary(snapshot.subscriptions.map { ($0.id, $0.title) },
                                 uniquingKeysWith: { first, _ in first })
         return snapshot.articles
             .filter { article in
-                contains(article, in: scope, subscriptionIDs: subscriptionIDs)
+                let visitedInUnread = scope == .unread && includingRead.contains(article.id)
+                return (visitedInUnread || contains(article, in: scope, subscriptionIDs: subscriptionIDs))
                     && Self.matches(article, terms: terms, sourceTitle: titles[article.subscriptionID])
             }
-            .sorted(by: Self.newestFirst)
+            .sorted { Self.precedes($0, $1, in: order) }
+    }
+
+    public func adjacentArticle(_ direction: ReaderArticleDirection, from selected: Article?,
+                                in scope: ReaderScope, search: String = "",
+                                order: ReaderArticleOrder = .newest, includingRead: Set<String> = []) -> Article? {
+        let articles = articles(in: scope, search: search, order: order, includingRead: includingRead)
+        switch direction {
+        case .next:
+            guard let selected else { return articles.first }
+            return articles.first { Self.precedes(selected, $0, in: order) }
+        case .previous:
+            guard let selected else { return articles.last }
+            return articles.last { Self.precedes($0, selected, in: order) }
+        }
     }
 
     public func unreadCount(in scope: ReaderScope) -> Int {
@@ -317,6 +337,13 @@ public final class ReaderLibrary {
         return terms.allSatisfy { contents.range(of: $0, options: [
             .caseInsensitive, .diacriticInsensitive, .widthInsensitive,
         ]) != nil }
+    }
+
+    private nonisolated static func precedes(_ lhs: Article, _ rhs: Article, in order: ReaderArticleOrder) -> Bool {
+        switch order {
+        case .newest: newestFirst(lhs, rhs)
+        case .oldest: newestFirst(rhs, lhs)
+        }
     }
 
     private nonisolated static func newestFirst(_ lhs: Article, _ rhs: Article) -> Bool {

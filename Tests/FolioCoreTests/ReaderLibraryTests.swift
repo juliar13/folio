@@ -132,6 +132,55 @@ struct ReaderLibraryTests {
         #expect(library.snapshot.articles.map(\.id) == [newest.id])
     }
 
+    @Test func movesWithinTheSearchAndScopeInTheDisplayedOrderWithoutWrapping() {
+        let (library, source, older, middle, newest) = navigationLibrary()
+
+        #expect(library.articles(in: .subscription(source.id), search: "topic", order: .oldest) == [older, newest])
+        #expect(library.adjacentArticle(.next, from: nil, in: .all, search: "topic") == newest)
+        #expect(library.adjacentArticle(.previous, from: nil, in: .all, search: "topic") == older)
+        #expect(library.adjacentArticle(.next, from: newest, in: .subscription(source.id), search: "topic") == older)
+        #expect(library.adjacentArticle(.next, from: older, in: .all, search: "topic") == nil)
+        #expect(library.adjacentArticle(.previous, from: newest, in: .all, search: "topic") == nil)
+        #expect(library.adjacentArticle(.next, from: older, in: .all, order: .oldest) == middle)
+        #expect(library.adjacentArticle(.previous, from: newest, in: .all, order: .oldest) == middle)
+        #expect(library.adjacentArticle(.next, from: nil, in: .all, search: "no results") == nil)
+    }
+
+    @Test func movesBackToAnArticleOpenedWhileReadingUnreadItems() {
+        let (library, _, older, middle, newest) = navigationLibrary()
+        library.markRead(newest.id)
+        library.markRead(middle.id)
+        let visited = Set([newest.id, middle.id])
+
+        #expect(library.articles(in: .unread) == [older])
+        #expect(library.adjacentArticle(.previous, from: middle, in: .unread) == nil)
+        #expect(library.adjacentArticle(.previous, from: middle, in: .unread,
+                                        includingRead: visited)?.id == newest.id)
+        #expect(library.adjacentArticle(.next, from: middle, in: .unread,
+                                        includingRead: visited) == older)
+        #expect(library.adjacentArticle(.previous, from: older, in: .unread, search: "topic",
+                                        includingRead: visited)?.id == newest.id)
+    }
+
+    private func navigationLibrary() -> (ReaderLibrary, Subscription, Article, Article, Article) {
+        let source = Subscription(title: "First", url: nil)
+        let other = Subscription(title: "Other", url: nil)
+        let older = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "1", title: "Older topic", publishedAt: Date(timeIntervalSince1970: 100)
+        ))
+        let middle = Article(subscriptionID: other.id, entry: FeedEntry(
+            id: "1", title: "Middle", publishedAt: Date(timeIntervalSince1970: 200)
+        ))
+        let newest = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "2", title: "Newest topic", publishedAt: Date(timeIntervalSince1970: 300)
+        ))
+        let library = ReaderLibrary(
+            initial: LibrarySnapshot(subscriptions: [source, other], articles: [older, newest, middle]),
+            client: ScriptedLoader(responses: [:])
+        )
+        return (library, source, older, middle, newest)
+    }
+
     @Test func searchUsesTheVisibleArticleBody() {
         let source = Subscription(title: "Field Notes", url: nil)
         let article = Article(subscriptionID: source.id, entry: FeedEntry(

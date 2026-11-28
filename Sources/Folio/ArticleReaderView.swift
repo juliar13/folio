@@ -68,7 +68,7 @@ struct ArticleReaderView: View {
                         identifier: "article.toggleSaved",
                         action: onToggleSaved
                     )
-                    let link = websiteURL(for: article)
+                    let link = article.websiteURL
                     ReaderToolbarButton(
                         symbol: "arrow.up.right.square",
                         label: "ブラウザで開く",
@@ -132,7 +132,7 @@ struct ArticleReaderView: View {
                     .padding(.top, 27)
             }
 
-            if let link = websiteURL(for: article) {
+            if let link = article.websiteURL {
                 Button {
                     openURL(link)
                 } label: {
@@ -216,17 +216,20 @@ struct ArticleReaderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func websiteURL(for article: Article) -> URL? {
-        guard let link = article.entry.link,
+    private var palette: FolioPalette {
+        FolioPalette(colorScheme)
+    }
+}
+
+extension Article {
+    var websiteURL: URL? {
+        guard let link = entry.link,
               link.host != nil,
               let scheme = link.scheme?.lowercased(),
               ["https", "http"].contains(scheme) else { return nil }
         return link
     }
 
-    private var palette: FolioPalette {
-        FolioPalette(colorScheme)
-    }
 }
 
 private struct ReaderToolbarButton: View {

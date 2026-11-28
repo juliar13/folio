@@ -111,3 +111,11 @@ public enum ReaderScope: Hashable, Sendable {
     case subscription(UUID)
     case category(String)
 }
+
+public enum ReaderArticleOrder: CaseIterable, Sendable {
+    case newest, oldest
+}
+
+public enum ReaderArticleDirection: Sendable {
+    case next, previous
+}

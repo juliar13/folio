@@ -5,6 +5,7 @@ import SwiftUI
 @main
 struct FolioApp: App {
     @State private var navigation = ReaderNavigation()
+    @State private var shortcuts = ReaderShortcuts()
     @State private var library = ReaderLibrary(
         fileURL: URL.applicationSupportDirectory
             .appending(path: "Folio", directoryHint: .isDirectory)
@@ -15,7 +16,7 @@ struct FolioApp: App {
 
     var body: some Scene {
         Window("Folio", id: "library") {
-            ReaderWindow(library: library, navigation: navigation)
+            ReaderWindow(library: library, navigation: navigation, shortcuts: shortcuts)
                 .frame(minWidth: 930, minHeight: 610)
         }
         .windowStyle(.hiddenTitleBar)
@@ -36,6 +37,9 @@ struct FolioApp: App {
                 Button("記事を検索") { navigation.searchRequest += 1 }
                     .keyboardShortcut("f")
             }
+        }
+        Settings {
+            ShortcutSettingsView(shortcuts: shortcuts)
         }
     }
 }

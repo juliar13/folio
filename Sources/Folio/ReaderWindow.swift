@@ -16,17 +16,23 @@ struct ReaderWindow: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+    @FocusState private var searchFocused: Bool
     let library: ReaderLibrary
     @Bindable var navigation: ReaderNavigation
+    let shortcuts: ReaderShortcuts
     @State private var scope: ReaderScope = .all
     @State private var query = ""
+    @State private var sortOrder: ReaderArticleOrder = .newest
     @State private var selectedID: String?
+    @State private var openedInUnread: Set<String> = []
     @State private var removal: Removal?
     @State private var opmlMessage: (title: String, detail: String)?
 
-    init(library: ReaderLibrary, navigation: ReaderNavigation) {
+    init(library: ReaderLibrary, navigation: ReaderNavigation, shortcuts: ReaderShortcuts) {
         self.library = library
         self.navigation = navigation
+        self.shortcuts = shortcuts
         // The bundled preview starts open without marking any real article as read.
         let hasSubscriptions = library.snapshot.subscriptions.contains { $0.url != nil }
         let sample = hasSubscriptions ? nil : library.snapshot.articles.first { $0.localImage == "forest-valley.jpg" }
@@ -68,9 +74,10 @@ struct ReaderWindow: View {
                 .frame(width: sidebarWidth)
                 paneDivider(palette)
                 ArticleListPane(
-                    title: scopeTitle, scope: scope, articles: library.articles(in: scope, search: query),
+                    title: scopeTitle, scope: scope, articles: library.articles(in: scope, search: query, order: sortOrder),
                     sources: sourceByID, selectedID: selectedID, searchRequest: navigation.searchRequest,
-                    query: $query, select: open, toggleRead: toggleRead, toggleSaved: { library.toggleSaved($0.id) },
+                    query: $query, sortOrder: $sortOrder, searchFocused: $searchFocused,
+                    select: open, toggleRead: toggleRead, toggleSaved: { library.toggleSaved($0.id) },
                     markAllRead: { library.markAllRead(in: scope) },
                     editCategory: { navigation.dialog = .category($0) },
                     removeFeed: { removal = .feed($0) }
@@ -88,6 +95,7 @@ struct ReaderWindow: View {
             }
         }
         .background(palette.paper)
+        .background { ReaderShortcutMonitor(handle: handleShortcut).accessibilityHidden(true) }
         .task { await refreshWhileOpen() }
         .fileImporter(
             isPresented: $navigation.isImportingOPML,
@@ -154,16 +162,48 @@ struct ReaderWindow: View {
     }
 
     private func selectScope(_ destination: ReaderScope) {
+        searchFocused = false
         guard scope != destination else { return }
         scope = destination
+        openedInUnread.removeAll()
         if !library.articles(in: destination, search: query).contains(where: { $0.id == selectedID }) {
             selectedID = nil
         }
     }
 
     private func open(_ article: Article) {
+        searchFocused = false
         selectedID = article.id
+        if scope == .unread { openedInUnread.insert(article.id) }
         library.markRead(article.id)
+    }
+
+    private func handleShortcut(_ key: String) -> Bool {
+        guard !searchFocused, navigation.dialog == nil, removal == nil, opmlMessage == nil,
+              !navigation.isImportingOPML, !navigation.isExportingOPML,
+              let action = shortcuts.action(forKey: key) else { return false }
+
+        switch action {
+        case .nextArticle, .previousArticle:
+            let direction: ReaderArticleDirection = action == .nextArticle ? .next : .previous
+            guard let article = library.adjacentArticle(direction, from: selectedArticle, in: scope,
+                                                        search: query, order: sortOrder,
+                                                        includingRead: openedInUnread) else { return false }
+            open(article)
+        case .openOriginal:
+            guard let url = selectedArticle?.websiteURL else { return false }
+            openURL(url)
+        case .toggleRead:
+            guard let selectedArticle else { return false }
+            toggleRead(selectedArticle)
+        case .toggleSaved:
+            guard let selectedArticle else { return false }
+            library.toggleSaved(selectedArticle.id)
+        case .refresh:
+            guard !library.isRefreshing, library.snapshot.subscriptions.contains(where: { $0.url != nil }) else { return false }
+            Task { await library.refresh() }
+        }
+        return true
     }
 
     private func toggleRead(_ article: Article) {

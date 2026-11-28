@@ -3,13 +3,7 @@ import FolioCore
 import SwiftUI
 
 struct ArticleListPane: View {
-    private enum SortOrder: String, CaseIterable {
-        case newest = "新しい順"
-        case oldest = "古い順"
-    }
-
     @Environment(\.colorScheme) private var colorScheme
-    @FocusState private var searchFocused: Bool
     let title: String
     let scope: ReaderScope
     let articles: [Article]
@@ -17,13 +11,14 @@ struct ArticleListPane: View {
     let selectedID: String?
     let searchRequest: Int
     @Binding var query: String
+    @Binding var sortOrder: ReaderArticleOrder
+    @FocusState.Binding var searchFocused: Bool
     let select: (Article) -> Void
     let toggleRead: (Article) -> Void
     let toggleSaved: (Article) -> Void
     let markAllRead: () -> Void
     let editCategory: (Subscription) -> Void
     let removeFeed: (Subscription) -> Void
-    @State private var sortOrder: SortOrder = .newest
 
     private var palette: FolioPalette { FolioPalette(colorScheme) }
     private var hasSearch: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -35,24 +30,31 @@ struct ArticleListPane: View {
             if articles.isEmpty {
                 emptyState
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(sortOrder == .newest ? articles : Array(articles.reversed())) { article in
-                            ArticleListRow(article: article, source: sources[article.subscriptionID], selected: selectedID == article.id) {
-                                select(article)
-                            }
-                            .contextMenu {
-                                Button(article.isRead ? "未読にする" : "既読にする") { toggleRead(article) }
-                                Button(article.isSaved ? "保存を解除" : "あとで読む") { toggleSaved(article) }
-                            }
-                            if selectedID != article.id {
-                                Rectangle().fill(palette.line.opacity(0.8))
-                                    .frame(height: 1).padding(.horizontal, 12).accessibilityHidden(true)
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(spacing: 1) {
+                            ForEach(articles) { article in
+                                ArticleListRow(article: article, source: sources[article.subscriptionID], selected: selectedID == article.id) {
+                                    select(article)
+                                }
+                                .contextMenu {
+                                    Button(article.isRead ? "未読にする" : "既読にする") { toggleRead(article) }
+                                    Button(article.isSaved ? "保存を解除" : "あとで読む") { toggleSaved(article) }
+                                }
+                                .id(article.id)
+                                if selectedID != article.id {
+                                    Rectangle().fill(palette.line.opacity(0.8))
+                                        .frame(height: 1).padding(.horizontal, 12).accessibilityHidden(true)
+                                }
                             }
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 9)
+                    .onChange(of: selectedID) { _, id in
+                        guard let id, articles.contains(where: { $0.id == id }) else { return }
+                        scroll.scrollTo(id)
+                    }
                 }
                 .id(scope)
             }
@@ -81,6 +83,7 @@ struct ArticleListPane: View {
                     .foregroundStyle(palette.ink)
                     .focused($searchFocused)
                     .accessibilityIdentifier("article-search")
+                    .onSubmit { searchFocused = false }
                     .onExitCommand {
                         if query.isEmpty { searchFocused = false } else { query = "" }
                     }
@@ -112,7 +115,7 @@ struct ArticleListPane: View {
                 Spacer(minLength: 5)
                 Menu {
                     Picker("並び順", selection: $sortOrder) {
-                        ForEach(SortOrder.allCases, id: \.self) { order in Text(order.rawValue).tag(order) }
+                        ForEach(ReaderArticleOrder.allCases, id: \.self) { order in Text(order.label).tag(order) }
                     }
                     Divider()
                     Button("この一覧をすべて既読にする", action: markAllRead)
@@ -126,7 +129,7 @@ struct ArticleListPane: View {
                     HStack(spacing: 5) {
                         Image(systemName: sortOrder == .newest ? "arrow.down" : "arrow.up")
                             .font(.system(size: 9, weight: .semibold))
-                        Text(sortOrder.rawValue).font(.system(size: 11, weight: .medium))
+                        Text(sortOrder.label).font(.system(size: 11, weight: .medium))
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                     }
                     .foregroundStyle(palette.muted)
@@ -174,6 +177,15 @@ struct ArticleListPane: View {
         case .unread: return "新着記事はここに表示されます。"
         case .all: return "フィードを追加して記事を読み始めましょう。"
         default: return "フィードに記事が公開されると表示されます。"
+        }
+    }
+}
+
+private extension ReaderArticleOrder {
+    var label: String {
+        switch self {
+        case .newest: "新しい順"
+        case .oldest: "古い順"
         }
     }
 }
