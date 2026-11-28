@@ -1,9 +1,48 @@
+import AppKit
 import FolioCore
+import SwiftUI
 import Testing
 @testable import Folio
 
 @MainActor
 struct LibrarySidebarTests {
+    @Test func folderShowsTheSameUnreadCountWhenExpanded() throws {
+        let source = Subscription(title: "Feed", url: nil, category: "Blog")
+        let article = Article(subscriptionID: source.id, entry: .init(id: "unread", title: "Unread"))
+        let library = ReaderLibrary(initial: .init(subscriptions: [source], articles: [article]), client: FeedClient())
+
+        let collapsed = try folderCountImage(in: library, collapsed: true)
+        let expanded = try folderCountImage(in: library, collapsed: false)
+        library.markRead(article.id)
+        let zeroUnread = try folderCountImage(in: library, collapsed: true)
+
+        #expect(collapsed != zeroUnread)
+        #expect(expanded == collapsed)
+    }
+
+    private func folderCountImage(in library: ReaderLibrary, collapsed: Bool) throws -> Data {
+        let sidebar = LibrarySidebar(library: library, scope: .all, select: { _ in }, add: {}, refresh: {},
+                                     editCategory: { _ in }, removeFeed: { _ in }, removeSamples: {},
+                                     collapsedCategories: .constant(collapsed ? ["Blog"] : []),
+                                     categoriesShowingFeedsWithoutUnread: .constant([]))
+            .frame(width: 240, height: 600)
+            .environment(\.colorScheme, .light)
+        _ = NSApplication.shared
+        let bounds = NSRect(x: 0, y: 0, width: 240, height: 600)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let hosting = NSHostingView(rootView: sidebar)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        let bitmap = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+
+        // The first folder's count sits at the trailing edge of its row in this fixture.
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        let countBounds = CGRect(x: 207 * scale, y: 370 * scale, width: 17 * scale, height: 24 * scale)
+        let countImage = try #require(bitmap.cgImage?.cropping(to: countBounds))
+        return try #require(NSBitmapImageRep(cgImage: countImage).tiffRepresentation)
+    }
+
     @Test func movingThroughFoldersAndFeedsIsStableAfterReadStatusChanges() {
         let readFeed = Subscription(title: "Read feed", url: nil, category: "Blog")
         let unreadFeed = Subscription(title: "Unread feed", url: nil, category: "Blog")

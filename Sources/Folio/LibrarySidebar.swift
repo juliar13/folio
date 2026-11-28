@@ -20,6 +20,11 @@ struct SidebarFeeds {
         savedCount = snapshot.articles.count { $0.isSaved }
     }
 
+    func unreadCount(in category: String) -> Int {
+        let subscriptionIDs = Set(subscriptionsByCategory[category, default: []].map(\.id))
+        return subscriptionIDs.reduce(0) { $0 + unreadCounts[$1, default: 0] }
+    }
+
     func group(_ category: String, showsFeedsWithoutUnread: Bool) -> Group {
         let subscriptions = subscriptionsByCategory[category, default: []]
         var unread: [Subscription] = []
@@ -117,7 +122,7 @@ struct LibrarySidebar: View {
                         sectionTitle("購読フィード")
                             .padding(.top, 21)
                         ForEach(library.categories, id: \.self) { category in
-                            categoryRow(category)
+                            categoryRow(category, unreadCount: feeds.unreadCount(in: category))
                             if !collapsedCategories.contains(category) {
                                 feedRows(feeds, in: category)
                             }
@@ -160,7 +165,7 @@ struct LibrarySidebar: View {
         }
     }
 
-    private func categoryRow(_ category: String) -> some View {
+    private func categoryRow(_ category: String, unreadCount: Int) -> some View {
         let expanded = !collapsedCategories.contains(category)
         return HStack(spacing: 1) {
             Button {
@@ -182,10 +187,7 @@ struct LibrarySidebar: View {
                         .accessibilityHidden(true)
                     Text(category).font(.system(size: 11, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
-                    if !expanded {
-                        let count = library.unreadCount(in: .category(category))
-                        if count > 0 { countLabel(count) }
-                    }
+                    if unreadCount > 0 { countLabel(unreadCount) }
                 }
                 .padding(.horizontal, 5)
                 .padding(.trailing, 3)
