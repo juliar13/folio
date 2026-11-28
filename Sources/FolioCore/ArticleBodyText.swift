@@ -1,5 +1,10 @@
 import Foundation
 
+public enum ArticleBodyBlock: Equatable, Sendable {
+    case text(String)
+    case xPost(XPost, fallback: String)
+}
+
 public enum ArticleBodyText {
     public static func plainText(from input: String) -> String {
         let text = input.replacingOccurrences(of: "\r\n", with: "\n")
@@ -13,6 +18,89 @@ public enum ArticleBodyText {
             .replacingOccurrences(of: #" *\n *"#, with: "\n", options: .regularExpression)
             .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func readerBlocks(from input: String, articleURL: URL? = nil) -> [ArticleBodyBlock] {
+        var blocks: [ArticleBodyBlock] = []
+        var cursor = input.startIndex
+
+        for (range, post) in xEmbeds(in: input) {
+            blocks += readerParagraphs(in: input[cursor..<range.lowerBound])
+            blocks.append(.xPost(post, fallback: plainText(from: String(input[range]))))
+            cursor = range.upperBound
+        }
+        blocks += readerParagraphs(in: input[cursor...])
+
+        if let post = articleURL.flatMap(XPost.init(url:)), !blocks.contains(where: { block in
+            guard case let .xPost(existing, _) = block else { return false }
+            return existing.id == post.id
+        }) {
+            blocks.append(.xPost(post, fallback: ""))
+        }
+        return blocks
+    }
+
+    private static func readerParagraphs(in input: Substring) -> [ArticleBodyBlock] {
+        plainText(from: String(input)).components(separatedBy: "\n\n").filter { !$0.isEmpty }.map { paragraph in
+            if !paragraph.contains(where: \.isWhitespace), let url = URL(string: paragraph), let post = XPost(url: url) {
+                return .xPost(post, fallback: "")
+            }
+            return .text(paragraph)
+        }
+    }
+
+    private static func xEmbeds(in input: String) -> [(Range<String.Index>, XPost)] {
+        var embeds: [(Range<String.Index>, XPost)] = []
+        var hidden: (name: String, depth: Int, frame: (start: String.Index, post: XPost)?)?
+        var quote: (start: String.Index, depth: Int, post: XPost?)?
+
+        for tag in tagPattern.matches(in: input, range: NSRange(input.startIndex..., in: input)) {
+            guard let range = Range(tag.range, in: input), let nameRange = Range(tag.range(at: 2), in: input) else { continue }
+            let name = input[nameRange].lowercased()
+            let closing = tag.range(at: 1).length > 0
+            let selfClosing = input[range].hasSuffix("/>")
+
+            if let element = hidden {
+                guard name == element.name else { continue }
+                if closing && element.depth == 1 {
+                    if let frame = element.frame { embeds.append((frame.start..<range.upperBound, frame.post)) }
+                    hidden = nil
+                } else if closing {
+                    hidden?.depth -= 1
+                } else if !selfClosing && name != "script" && name != "style" {
+                    hidden?.depth += 1
+                }
+            } else if hiddenElements.contains(name) && !closing {
+                var frame: (start: String.Index, post: XPost)?
+                if name == "iframe", quote == nil, let source = WebMarkup.tagAttributes(input[range])["src"],
+                   let post = XPost(iframeSource: source) {
+                    frame = (range.lowerBound, post)
+                }
+                if selfClosing {
+                    if let frame { embeds.append((range, frame.post)) }
+                } else {
+                    hidden = (name, 1, frame)
+                }
+            } else if let current = quote {
+                if name == "blockquote" && closing && current.depth == 1 {
+                    if let post = current.post { embeds.append((current.start..<range.upperBound, post)) }
+                    quote = nil
+                } else if name == "blockquote" && !selfClosing {
+                    quote?.depth += closing ? -1 : 1
+                } else if name == "a" && !closing && current.depth == 1,
+                          let href = WebMarkup.tagAttributes(input[range])["href"],
+                          let url = URL(string: href), let post = XPost(url: url) {
+                    // X's embed markup puts the post permalink after any links in the quoted text.
+                    quote?.post = post
+                }
+            } else if name == "blockquote" && !closing && !selfClosing {
+                let classes = WebMarkup.tagAttributes(input[range])["class"]?.split(whereSeparator: \.isWhitespace) ?? []
+                if classes.contains("twitter-tweet") || classes.contains("twitter-video") {
+                    quote = (range.lowerBound, 1, nil)
+                }
+            }
+        }
+        return embeds
     }
 
     private static func removingMarkup(from text: String, tags: [NSTextCheckingResult]) -> String {

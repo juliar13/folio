@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import FolioCore
 
@@ -39,5 +40,63 @@ struct ArticleBodyTextTests {
     func preservesPlainText() {
         #expect(ArticleBodyText.plainText(from: "  2 < 3\r\nNext line\n\n New paragraph  ")
             == "2 < 3\nNext line\n\nNew paragraph")
+    }
+
+    @Test func keepsXEmbedsInOrderWithFallbackText() throws {
+        let html = """
+        <p>動画の前</p>
+        <blockquote data-conversation="none" class="twitter-tweet" data-lang="ja">
+          <p>動画の説明 <a href="https://twitter.com/other/status/99">引用元</a></p>
+          — 動画の投稿者 <a href="https://x.com/creator/status/1811674746838483273?ref_src=twsrc%5Etfw">投稿日</a>
+        </blockquote>
+        <script async src="https://platform.twitter.com/widgets.js"></script>
+        <p>動画の間</p>
+        <iframe src="//platform.twitter.com/embed/Tweet.html?theme=light&amp;id=42"></iframe>
+        <p>動画の後</p>
+        """
+        let first = try #require(XPost(url: URL(string: "https://x.com/creator/status/1811674746838483273")!))
+        let second = try #require(XPost(url: URL(string: "https://x.com/i/web/status/42")!))
+
+        #expect(ArticleBodyText.readerBlocks(from: html) == [
+            .text("動画の前"), .xPost(first, fallback: "動画の説明 引用元\n\n— 動画の投稿者 投稿日"),
+            .text("動画の間"), .xPost(second, fallback: ""), .text("動画の後"),
+        ])
+        #expect(ArticleBodyText.plainText(from: html).contains("動画の説明 引用元"))
+    }
+
+    @Test func recognizesStandalonePostLinksAndDoesNotDuplicateAnArticlePost() throws {
+        let html = """
+        <p><a href="https://twitter.com/creator/status/42?ref_src=feed">https://twitter.com/creator/status/42/video/1</a></p>
+        <p>この<a href="https://x.com/creator/status/7">参考リンク</a>を読む。</p>
+        <p>https://x.com/creator/status/17</p>
+        """
+        let articleURL = URL(string: "https://mobile.twitter.com/creator/status/42?s=20")!
+        let first = try #require(XPost(url: articleURL))
+        let second = try #require(XPost(url: URL(string: "https://x.com/creator/status/17")!))
+
+        #expect(first.id == "42")
+        #expect(first.url.absoluteString == "https://x.com/creator/status/42")
+        #expect(ArticleBodyText.readerBlocks(from: html, articleURL: articleURL) == [
+            .xPost(first, fallback: ""), .text("この参考リンクを読む。"), .xPost(second, fallback: ""),
+        ])
+        #expect(ArticleBodyText.readerBlocks(from: "", articleURL: articleURL) == [.xPost(first, fallback: "")])
+    }
+
+    @Test func leavesInactiveAndUnrelatedMarkupAsPlainText() {
+        let html = """
+        <!-- <blockquote class="twitter-video"><a href="https://x.com/a/status/1">hidden</a></blockquote> -->
+        <template><iframe src="https://platform.twitter.com/embed/Tweet.html?id=2"></iframe></template>
+        <script>let html = '<blockquote class="twitter-tweet"><a href="https://x.com/a/status/3">hidden</a></blockquote>';</script>
+        <blockquote class="twitter-video"><a href="https://x.com.example.org/a/status/4">偽の投稿</a></blockquote>
+        <iframe src="https://platform.twitter.com.example.org/embed/Tweet.html?id=5"></iframe>
+        <iframe src="https://platform.twitter.com/embed/Tweet.html?id=6%26theme=dark"></iframe>
+        <p>https://x.com/a/status/7/photo/1</p>
+        <p>https://x.com/a/status/8?s=20 を参照。</p>
+        <p>本文</p>
+        """
+
+        #expect(ArticleBodyText.readerBlocks(from: html) == [
+            .text("偽の投稿"), .text("https://x.com/a/status/7/photo/1"), .text("https://x.com/a/status/8?s=20 を参照。"), .text("本文"),
+        ])
     }
 }

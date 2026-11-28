@@ -424,7 +424,7 @@ enum WebMarkup {
         ArticleBodyText.plainText(from: html).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    private static func tagAttributes(_ tag: Substring) -> [String: String] {
+    static func tagAttributes(_ tag: Substring) -> [String: String] {
         let attributes = /([^\s=<>`"']+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'`=<>]+))/
         let pairs = tag.matches(of: attributes).compactMap { match -> (String, String)? in
             let (_, key, doubleQuoted, singleQuoted, unquoted) = match.output

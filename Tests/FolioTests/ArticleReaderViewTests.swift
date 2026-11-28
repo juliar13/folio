@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import WebKit
 @testable import Folio
 @testable import FolioCore
 
@@ -29,7 +30,32 @@ struct ArticleReaderViewTests {
         #expect(ready != pending)
     }
 
+    @Test func placesAnInlinePlayerInTheArticleReader() throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let article = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "x-video", title: "動画の記事", content: """
+            <p>ここから本文</p>
+            <blockquote class="twitter-video"><a href="https://x.com/creator/status/123">動画</a></blockquote>
+            <p>本文の続き</p>
+            """
+        ))
+        let window = readerWindow(article, source: source, store: nil)
+        let hosting = try #require(window.contentView)
+        let player = try #require(webView(in: hosting))
+
+        #expect(!player.configuration.websiteDataStore.isPersistent)
+        #expect(player.configuration.mediaTypesRequiringUserActionForPlayback == .all)
+    }
+
     private func render(_ article: Article, source: Subscription, store: ArticleSummaryStore) throws -> Data {
+        let window = readerWindow(article, source: source, store: store)
+        let hosting = try #require(window.contentView)
+        let image = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: image)
+        return try #require(image.tiffRepresentation)
+    }
+
+    private func readerWindow(_ article: Article, source: Subscription, store: ArticleSummaryStore?) -> NSWindow {
         let view = ArticleReaderView(article: article, subscription: source, summaries: store,
                                      onToggleRead: {}, onToggleSaved: {})
             .frame(width: 640, height: 600)
@@ -40,8 +66,10 @@ struct ArticleReaderViewTests {
         let hosting = NSHostingView(rootView: view)
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
-        let image = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
-        hosting.cacheDisplay(in: hosting.bounds, to: image)
-        return try #require(image.tiffRepresentation)
+        return window
+    }
+
+    private func webView(in view: NSView) -> WKWebView? {
+        (view as? WKWebView) ?? view.subviews.lazy.compactMap { webView(in: $0) }.first
     }
 }

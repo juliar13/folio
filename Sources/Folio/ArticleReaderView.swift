@@ -117,6 +117,7 @@ struct ArticleReaderView: View {
         let summary = ArticleBodyText.plainText(from: article.entry.summary)
         let content = ArticleBodyText.plainText(from: article.entry.content)
         let showsSummary = !summary.isEmpty && summary != content
+        let body = ArticleBodyText.readerBlocks(from: article.entry.content, articleURL: article.websiteURL)
 
         return VStack(alignment: .leading, spacing: 0) {
             sourceLine(article)
@@ -151,8 +152,8 @@ struct ArticleReaderView: View {
 
             ReaderHeroImage(article: article)
 
-            if !content.isEmpty {
-                ReaderArticleBody(content: content, color: palette.ink)
+            if !body.isEmpty {
+                ReaderArticleBody(blocks: body, palette: palette)
                     .padding(.top, 27)
             }
 
@@ -306,19 +307,23 @@ private struct ReaderToolbarButton: View {
 }
 
 private struct ReaderArticleBody: View {
-    let content: String
-    let color: Color
+    let blocks: [ArticleBodyBlock]
+    let palette: FolioPalette
 
     var body: some View {
-        let paragraphs = content.components(separatedBy: "\n\n")
-
         LazyVStack(alignment: .leading, spacing: 14) {
-            ForEach(paragraphs.indices, id: \.self) { index in
-                Text(paragraphs[index])
-                    .font(.system(size: 14))
-                    .foregroundStyle(color)
-                    .lineSpacing(7)
-                    .fixedSize(horizontal: false, vertical: true)
+            ForEach(blocks.indices, id: \.self) { index in
+                switch blocks[index] {
+                case let .text(paragraph):
+                    Text(paragraph)
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.ink)
+                        .lineSpacing(7)
+                        .fixedSize(horizontal: false, vertical: true)
+                case let .xPost(post, fallback):
+                    ReaderXPost(post: post, fallback: fallback, palette: palette)
+                        .id(post.id)
+                }
             }
         }
     }
