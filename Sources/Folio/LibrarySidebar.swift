@@ -1,6 +1,38 @@
 import FolioCore
 import SwiftUI
 
+struct SidebarFeeds {
+    struct Group {
+        let unread: [Subscription]
+        let revealed: [Subscription]
+        let countWithoutUnread: Int
+    }
+
+    private let subscriptionsByCategory: [String: [Subscription]]
+    let unreadCounts: [UUID: Int]
+
+    init(snapshot: LibrarySnapshot) {
+        subscriptionsByCategory = Dictionary(grouping: snapshot.subscriptions, by: \.category)
+        unreadCounts = snapshot.articles.reduce(into: [:]) { counts, article in
+            if !article.isRead { counts[article.subscriptionID, default: 0] += 1 }
+        }
+    }
+
+    func group(_ category: String, showsFeedsWithoutUnread: Bool) -> Group {
+        let subscriptions = subscriptionsByCategory[category, default: []]
+        var unread: [Subscription] = []
+        var revealed: [Subscription] = []
+        for subscription in subscriptions {
+            if unreadCounts[subscription.id] != nil {
+                unread.append(subscription)
+            } else if showsFeedsWithoutUnread {
+                revealed.append(subscription)
+            }
+        }
+        return Group(unread: unread, revealed: revealed, countWithoutUnread: subscriptions.count - unread.count)
+    }
+}
+
 struct LibrarySidebar: View {
     @Environment(\.colorScheme) private var colorScheme
     let library: ReaderLibrary
@@ -12,12 +44,14 @@ struct LibrarySidebar: View {
     let removeFeed: (Subscription) -> Void
     let removeSamples: () -> Void
     @State private var collapsedCategories: Set<String> = []
+    @State private var categoriesShowingFeedsWithoutUnread: Set<String> = []
 
     private var palette: FolioPalette { FolioPalette(colorScheme) }
     private var sources: [Subscription] { library.snapshot.subscriptions }
     private var hasLiveFeeds: Bool { sources.contains { $0.url != nil } }
 
     var body: some View {
+        let feeds = SidebarFeeds(snapshot: library.snapshot)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 FolioMark()
@@ -55,7 +89,7 @@ struct LibrarySidebar: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     sectionTitle("ライブラリ")
                     libraryRow("すべての記事", icon: "square.stack", destination: .all)
-                    libraryRow("未読", icon: "circle", destination: .unread, count: library.unreadCount(in: .all))
+                    libraryRow("未読", icon: "circle", destination: .unread, count: feeds.unreadCounts.values.reduce(0, +))
                     libraryRow("保存済み", icon: "bookmark", destination: .saved)
 
                     if !sources.isEmpty {
@@ -64,14 +98,10 @@ struct LibrarySidebar: View {
                         ForEach(library.categories, id: \.self) { category in
                             categoryRow(category)
                             if !collapsedCategories.contains(category) {
-                                ForEach(sources.filter { $0.category == category }) { source in
-                                    subscriptionRow(source, indented: true)
-                                }
+                                feedRows(feeds, in: category)
                             }
                         }
-                        ForEach(sources.filter { $0.category.isEmpty }) { source in
-                            subscriptionRow(source, indented: false)
-                        }
+                        feedRows(feeds, in: "")
                     }
                 }
                 .padding(.horizontal, 11)
@@ -131,8 +161,10 @@ struct LibrarySidebar: View {
                         .accessibilityHidden(true)
                     Text(category).font(.system(size: 11, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
-                    let count = library.unreadCount(in: .category(category))
-                    if !expanded && count > 0 { countLabel(count) }
+                    if !expanded {
+                        let count = library.unreadCount(in: .category(category))
+                        if count > 0 { countLabel(count) }
+                    }
                 }
                 .padding(.horizontal, 5)
                 .padding(.trailing, 3)
@@ -141,16 +173,48 @@ struct LibrarySidebar: View {
         }
     }
 
-    private func subscriptionRow(_ source: Subscription, indented: Bool) -> some View {
-        let count = library.unreadCount(in: .subscription(source.id))
-        return sidebarButton(destination: .subscription(source.id)) {
+    @ViewBuilder
+    private func feedRows(_ feeds: SidebarFeeds, in category: String) -> some View {
+        let indented = !category.isEmpty
+        let expanded = categoriesShowingFeedsWithoutUnread.contains(category)
+        let group = feeds.group(category, showsFeedsWithoutUnread: expanded)
+
+        ForEach(group.unread) { source in
+            subscriptionRow(source, unreadCount: feeds.unreadCounts[source.id, default: 0], indented: indented)
+        }
+        if group.countWithoutUnread > 0 {
+            let count = group.countWithoutUnread
+            let moreTitle = count == 1 ? "1 more feed" : "\(count.formatted()) more feeds"
+            Button {
+                if expanded {
+                    categoriesShowingFeedsWithoutUnread.remove(category)
+                } else {
+                    categoriesShowingFeedsWithoutUnread.insert(category)
+                }
+            } label: {
+                Text(expanded ? "Show fewer feeds" : moreTitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, indented ? 23 : 8)
+                    .frame(height: 30)
+            }
+            .buttonStyle(FolioHoverStyle(fill: .clear, hover: palette.selected))
+        }
+        ForEach(group.revealed) { source in
+            subscriptionRow(source, unreadCount: 0, indented: indented)
+        }
+    }
+
+    private func subscriptionRow(_ source: Subscription, unreadCount: Int, indented: Bool) -> some View {
+        sidebarButton(destination: .subscription(source.id)) {
             HStack(spacing: 8) {
                 SubscriptionIcon(subscription: source)
                 Text(source.title)
                     .font(.system(size: 11, weight: scope == .subscription(source.id) ? .semibold : .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if count > 0 { countLabel(count) }
+                if unreadCount > 0 { countLabel(unreadCount) }
             }
             .padding(.horizontal, 8)
             .padding(.leading, indented ? 15 : 0)
