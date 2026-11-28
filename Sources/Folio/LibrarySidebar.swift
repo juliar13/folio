@@ -328,8 +328,8 @@ struct LibrarySidebar: View {
 struct SubscriptionIcon: View {
     let subscription: Subscription
     var client: FaviconClient = .shared
+    var size: CGFloat = 19
     @State private var loaded: (page: URL, image: CGImage)?
-    private let size: CGFloat = 19
 
     var body: some View {
         let page = FaviconClient.page(for: subscription)

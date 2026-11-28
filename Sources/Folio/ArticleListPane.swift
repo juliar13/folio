@@ -194,6 +194,7 @@ struct ArticleListRow: View {
     let article: Article
     let source: Subscription?
     let selected: Bool
+    var faviconClient: FaviconClient = .shared
     let open: () -> Void
 
     private static let shortDate: DateFormatter = {
@@ -213,7 +214,7 @@ struct ArticleListRow: View {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     if let source {
-                        FeedMark(subscription: source, size: 17)
+                        SubscriptionIcon(subscription: source, client: faviconClient, size: 17)
                         Text(source.title).font(.system(size: 10, weight: .semibold)).lineLimit(1)
                     }
                     Spacer(minLength: 2)
