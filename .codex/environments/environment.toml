@@ -4,9 +4,9 @@ name = "Folio"
 [[actions]]
 name = "起動"
 icon = "tool"
-command = "open dist/Folio.app"
+command = "open \"$HOME/Applications/Folio.app\""
 
 [[actions]]
 name = "ビルド"
 icon = "tool"
-command = "./Scripts/build-app.sh"
+command = "./Scripts/build-app.sh --install"

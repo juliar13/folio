@@ -3,14 +3,32 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(cd -- "$script_dir/.." && pwd)"
+app_dir="$project_dir/dist.noindex"
+if [[ "${1:-}" == --install ]]; then
+    app_dir="$HOME/Applications"
+    shift
+fi
 configuration="${1:-release}"
 
 if [[ $# -gt 1 || ( "$configuration" != release && "$configuration" != debug ) ]]; then
-    printf '使い方: %s [release|debug]\n' "$0" >&2
+    printf '使い方: %s [--install] [release|debug]\n' "$0" >&2
     exit 2
 fi
 
 cd -- "$project_dir"
+app_path="$app_dir/Folio.app"
+mkdir -p -- "$app_dir"
+exec 9>>"$app_dir/.folio-build.lock"
+/usr/bin/lockf 9
+
+if [[ -e "$app_path" || -L "$app_path" ]]; then
+    if [[ -L "$app_path" || ! -d "$app_path" ]] ||
+        [[ "$( /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_path/Contents/Info.plist" 2>/dev/null )" != dev.folio.reader ]]; then
+        printf '既存のファイルを確認してください: %s\n' "$app_path" >&2
+        exit 1
+    fi
+fi
+
 scratch_dir="$project_dir/.build/app-package"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$scratch_dir/clang-cache}"
 mkdir -p -- "$CLANG_MODULE_CACHE_PATH"
@@ -22,19 +40,7 @@ fi
 swift build "${build_flags[@]}" --product Folio
 bin_dir="$(swift build "${build_flags[@]}" --show-bin-path)"
 
-dist_dir="$project_dir/dist"
-app_path="$dist_dir/Folio.app"
-mkdir -p -- "$dist_dir"
-
-if [[ -e "$app_path" || -L "$app_path" ]]; then
-    if [[ -L "$app_path" || ! -d "$app_path" ]] ||
-        [[ "$( /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_path/Contents/Info.plist" 2>/dev/null )" != dev.folio.reader ]]; then
-        printf '既存のファイルを確認してください: %s\n' "$app_path" >&2
-        exit 1
-    fi
-fi
-
-stage_dir="$(mktemp -d "$dist_dir/.folio-stage.XXXXXX")"
+stage_dir="$(mktemp -d "$app_dir/.folio-stage.XXXXXX")"
 cleanup() {
     if [[ -d "$stage_dir/previous.app" && ! -e "$app_path" ]]; then
         mv -- "$stage_dir/previous.app" "$app_path" || return

@@ -4,7 +4,7 @@ Folio は、購読先・記事一覧・本文を 1 つのウインドウで読�
 
 ## 使い方
 
-1. `dist/Folio.app` を Finder で開きます。初回は操作を試せるサンプルが表示されます。
+1. `./Scripts/build-app.sh --install` で Folio をインストールします。⌘Space で Spotlight を開き、「Folio」と入力して起動します。初回は操作を試せるサンプルが表示されます。
 2. 「フィードを追加」（⌘N）から RSS・Atom フィード、または配信元サイトの URL を入力します。必要に応じてカテゴリも設定できます。
 3. 記事を開くと既読になります。本文上部のボタンで既読を切り替えたり、記事を保存したりできます。配信元に記事へのリンクがある場合はブラウザで開けます。
 4. ⌘F で一覧の検索欄に移動します。購読先の右クリックメニューからカテゴリの編集や購読の解除ができます。サンプルは左下の「…」からまとめて削除できます。
@@ -22,8 +22,10 @@ Xcode 16 以降、または Swift 6 のツールチェーンを使います。�
 
 ```sh
 swift test
-./Scripts/build-app.sh
-open dist/Folio.app
+bash Tests/BuildAppTests.sh
+./Scripts/build-app.sh --install
 ```
 
-ビルドした Mac の CPU に対応する `.app` が生成されます。`./Scripts/build-app.sh debug` でデバッグ用のアプリも作れます。
+アプリを編集したら、`./Scripts/build-app.sh --install` を実行して `~/Applications/Folio.app` を更新します。Folio を開いている場合は終了してから起動し直すと、新しいビルドが開きます。
+
+配布用にビルドする場合は `./Scripts/build-app.sh` を実行します。ビルドした Mac の CPU に対応する `.app` が Spotlight の索引対象外の `dist.noindex/Folio.app` に生成されます。`./Scripts/build-app.sh debug` でデバッグ用のアプリも作れます。
