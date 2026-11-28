@@ -7,6 +7,21 @@ import WebKit
 
 @MainActor
 struct ArticleReaderViewTests {
+    @Test func displaysArticleTitlesBeyondTwoLines() throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let store = ArticleSummaryStore { _ in [] }
+        let firstTwoLines = "図書館からのお知らせ\n冬の読書会を開催します"
+        let article = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "long-title", title: firstTwoLines + "\n参加申し込みは月曜日から", content: "本文"
+        ))
+        var alternate = article
+        alternate.entry.title = firstTwoLines + "\n会場は市立図書館の2階"
+
+        let original = try render(article, source: source, store: store)
+        let alternateTitle = try render(alternate, source: source, store: store)
+        #expect(original != alternateTitle)
+    }
+
     @Test func rendersArticleBodyBeforeSummaryAndAddsTheSummaryWhenItIsReady() async throws {
         let source = Subscription(title: "配信元", url: nil)
         let title = "図書館のお知らせ"

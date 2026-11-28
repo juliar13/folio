@@ -124,9 +124,9 @@ struct ArticleReaderView: View {
                 .padding(.bottom, 17)
 
             Text(article.entry.title)
-                .font(.custom("HiraMinProN-W6", size: 39, relativeTo: .largeTitle))
+                .font(.custom("HiraMinProN-W6", size: 26, relativeTo: .title))
                 .foregroundStyle(palette.ink)
-                .lineSpacing(6)
+                .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
 
