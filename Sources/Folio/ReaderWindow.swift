@@ -25,7 +25,6 @@ struct ReaderWindow: View {
     @State private var query = ""
     @State private var sortOrder: ReaderArticleOrder = .newest
     @State private var selectedID: String?
-    @State private var openedInUnread: Set<String> = []
     @State private var removal: Removal?
     @State private var opmlMessage: (title: String, detail: String)?
 
@@ -35,7 +34,9 @@ struct ReaderWindow: View {
         self.shortcuts = shortcuts
         // The bundled preview starts open without marking any real article as read.
         let hasSubscriptions = library.snapshot.subscriptions.contains { $0.url != nil }
-        let sample = hasSubscriptions ? nil : library.snapshot.articles.first { $0.localImage == "forest-valley.jpg" }
+        let sample = hasSubscriptions ? nil : library.snapshot.articles.first {
+            !$0.isRead && $0.localImage == "forest-valley.jpg"
+        }
         _selectedID = State(initialValue: sample?.id)
     }
 
@@ -169,7 +170,6 @@ struct ReaderWindow: View {
         searchFocused = false
         guard scope != destination else { return }
         scope = destination
-        openedInUnread.removeAll()
         if !library.articles(in: destination, search: query).contains(where: { $0.id == selectedID }) {
             selectedID = nil
         }
@@ -178,7 +178,6 @@ struct ReaderWindow: View {
     private func open(_ article: Article) {
         searchFocused = false
         selectedID = article.id
-        if scope == .unread { openedInUnread.insert(article.id) }
         library.markRead(article.id)
     }
 
@@ -191,8 +190,7 @@ struct ReaderWindow: View {
         case .nextArticle, .previousArticle:
             let direction: ReaderArticleDirection = action == .nextArticle ? .next : .previous
             guard let article = library.adjacentArticle(direction, from: selectedArticle, in: scope,
-                                                        search: query, order: sortOrder,
-                                                        includingRead: openedInUnread) else { return false }
+                                                        search: query, order: sortOrder) else { return false }
             open(article)
         case .openOriginal:
             guard let url = selectedArticle?.websiteURL else { return false }

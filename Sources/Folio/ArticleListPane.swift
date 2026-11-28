@@ -165,8 +165,8 @@ struct ArticleListPane: View {
         if hasSearch { return "記事が見つかりません" }
         switch scope {
         case .saved: return "保存済みの記事はありません"
-        case .unread: return "未読の記事はありません"
-        default: return "まだ記事がありません"
+        case .all where sources.isEmpty: return "まだ記事がありません"
+        default: return "未読の記事はありません"
         }
     }
 
@@ -174,9 +174,8 @@ struct ArticleListPane: View {
         if hasSearch { return "別のキーワードで検索してください。" }
         switch scope {
         case .saved: return "記事のブックマークから保存できます。"
-        case .unread: return "新着記事はここに表示されます。"
-        case .all: return "フィードを追加して記事を読み始めましょう。"
-        default: return "フィードに記事が公開されると表示されます。"
+        case .all where sources.isEmpty: return "フィードを追加して記事を読み始めましょう。"
+        default: return "新着記事はここに表示されます。"
         }
     }
 }

@@ -66,8 +66,8 @@ struct ReaderLibraryTests {
         await library.refresh()
 
         let articles = library.articles(in: .subscription(first.id))
-        #expect(Set(articles.map(\.entry.title)) == ["Revised article", "Archived", "New article"])
-        let revised = try #require(articles.first { $0.id == original.id })
+        #expect(Set(articles.map(\.entry.title)) == ["Archived", "New article"])
+        let revised = try #require(library.articles(in: .saved).first { $0.id == original.id })
         #expect(revised.isRead && revised.isSaved)
         #expect(revised.receivedAt == original.receivedAt)
         #expect(revised.entry.content == original.entry.content)
@@ -79,22 +79,58 @@ struct ReaderLibraryTests {
         #expect(!library.isRefreshing)
     }
 
+    @Test func keepsRecentlyReadArticlesUntilRefreshFinishes() async throws {
+        let url = try #require(URL(string: "https://example.org/feed"))
+        let source = Subscription(title: "Example", url: url, category: "制作")
+        let older = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "1", title: "Older topic", publishedAt: Date(timeIntervalSince1970: 100)
+        ))
+        let newer = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "2", title: "Newer topic", publishedAt: Date(timeIntervalSince1970: 200)
+        ))
+        let incoming = FeedEntry(id: "3", title: "Latest topic", publishedAt: Date(timeIntervalSince1970: 300))
+        let client = PausingLoader()
+        let library = ReaderLibrary(
+            initial: LibrarySnapshot(subscriptions: [source], articles: [older, newer]), client: client
+        )
+
+        library.markRead(newer.id)
+        let refresh = Task { await library.refresh() }
+        await client.waitUntilLoading()
+        library.markAllRead(in: .category("制作"))
+        #expect(library.articles(in: .unread).map(\.id) == [newer.id, older.id])
+        #expect(library.unreadCount(in: .all) == 0)
+        #expect(library.adjacentArticle(.previous, from: older, in: .subscription(source.id),
+                                        search: "topic")?.id == newer.id)
+
+        await client.complete(FetchedFeed(url: url, document: FeedDocument(title: source.title, entries: [incoming])))
+        await refresh.value
+
+        for scope in [ReaderScope.all, .unread, .subscription(source.id), .category("制作")] {
+            #expect(library.articles(in: scope, search: "topic").map(\.entry) == [incoming])
+        }
+        #expect(library.adjacentArticle(.next, from: newer, in: .all) == nil)
+        #expect(library.snapshot.articles.filter(\.isRead).map(\.id) == [older.id, newer.id])
+    }
+
     @Test func keepsLastSuccessfulRefreshDateWhenEveryFeedFails() async throws {
         let url = try #require(URL(string: "https://example.org/feed"))
         let lastSuccess = Date(timeIntervalSince1970: 100)
+        let source = Subscription(title: "Example", url: url)
+        let article = Article(subscriptionID: source.id, entry: FeedEntry(id: "1", title: "First"))
         let client = ScriptedLoader(responses: [url: [.failure(.offline)]])
         let library = ReaderLibrary(
-            initial: LibrarySnapshot(
-                subscriptions: [Subscription(title: "Example", url: url)],
-                lastRefresh: lastSuccess
-            ),
+            initial: LibrarySnapshot(subscriptions: [source], articles: [article], lastRefresh: lastSuccess),
             client: client
         )
+        library.markRead(article.id)
+        #expect(library.articles(in: .all).map(\.id) == [article.id])
 
         await library.refresh()
 
         #expect(library.snapshot.lastRefresh == lastSuccess)
         #expect(library.errorMessage?.contains("Example") == true)
+        #expect(library.articles(in: .all).isEmpty)
     }
 
     @Test func filtersByScopeAndSearchAndMarksOnlyThatScopeRead() {
@@ -114,7 +150,7 @@ struct ReaderLibraryTests {
             client: ScriptedLoader(responses: [:])
         )
 
-        #expect(library.articles(in: .all).map(\.id) == [newest.id, middle.id, older.id])
+        #expect(library.articles(in: .all).map(\.id) == [newest.id, older.id])
         #expect(library.articles(in: .unread).map(\.id) == [newest.id, older.id])
         #expect(library.articles(in: .saved).map(\.id) == [older.id])
         #expect(library.articles(in: .all, search: "  ｃａｆｅ   静かな  ").map(\.id) == [older.id])
@@ -125,7 +161,7 @@ struct ReaderLibraryTests {
         library.setCategory("  制作 ", for: field.id)
         #expect(library.unreadCount(in: .all) == 1)
         #expect(library.categories == ["制作"])
-        #expect(library.articles(in: .category("制作")).count == 3)
+        #expect(library.articles(in: .category("制作")).map(\.id) == [newest.id, older.id])
 
         library.unsubscribe(writing.id)
         #expect(library.snapshot.subscriptions.map(\.id) == [field.id])
@@ -150,16 +186,11 @@ struct ReaderLibraryTests {
         let (library, _, older, middle, newest) = navigationLibrary()
         library.markRead(newest.id)
         library.markRead(middle.id)
-        let visited = Set([newest.id, middle.id])
 
-        #expect(library.articles(in: .unread) == [older])
-        #expect(library.adjacentArticle(.previous, from: middle, in: .unread) == nil)
-        #expect(library.adjacentArticle(.previous, from: middle, in: .unread,
-                                        includingRead: visited)?.id == newest.id)
-        #expect(library.adjacentArticle(.next, from: middle, in: .unread,
-                                        includingRead: visited) == older)
-        #expect(library.adjacentArticle(.previous, from: older, in: .unread, search: "topic",
-                                        includingRead: visited)?.id == newest.id)
+        #expect(library.articles(in: .unread).map(\.id) == [newest.id, middle.id, older.id])
+        #expect(library.adjacentArticle(.previous, from: middle, in: .unread)?.id == newest.id)
+        #expect(library.adjacentArticle(.next, from: middle, in: .unread) == older)
+        #expect(library.adjacentArticle(.previous, from: older, in: .unread, search: "topic")?.id == newest.id)
     }
 
     private func navigationLibrary() -> (ReaderLibrary, Subscription, Article, Article, Article) {
@@ -222,6 +253,15 @@ struct ReaderLibraryTests {
         #expect(relaunch.snapshot == library.snapshot)
         #expect(relaunch.persistenceError == nil)
         #expect(relaunch.unreadCount(in: .all) == 0)
+        for scope in [ReaderScope.all, .unread, .subscription(subscription.id), .category("制作")] {
+            #expect(relaunch.articles(in: scope, search: "First").isEmpty)
+            #expect(relaunch.adjacentArticle(.next, from: nil, in: scope) == nil)
+        }
+        #expect(relaunch.articles(in: .saved).map(\.id) == [article.id])
+
+        relaunch.markRead(article.id, read: false)
+        #expect(relaunch.articles(in: .all).map(\.id) == [article.id])
+        #expect(relaunch.unreadCount(in: .all) == 1)
     }
 
     @Test func preservesAnUnreadableLibraryInsteadOfWritingOverIt() async throws {

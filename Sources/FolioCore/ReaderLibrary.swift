@@ -38,6 +38,7 @@ public final class ReaderLibrary {
     public let articleSummaries: ArticleSummaryStore?
     private var canWrite = true
     private var pendingURLs: Set<URL> = []
+    private var readSinceRefresh: Set<String> = []
 
     public init(fileURL: URL? = nil, initial: LibrarySnapshot = .init(), client: any FeedLoading,
                 articleSummaries: ArticleSummaryStore? = nil) {
@@ -97,7 +98,12 @@ public final class ReaderLibrary {
 
     public func refresh() async {
         guard !isRefreshing, canWrite else { return }
-        defer { if !Task.isCancelled { startArticleSummaries() } }
+        defer {
+            if !Task.isCancelled {
+                readSinceRefresh.removeAll()
+                startArticleSummaries()
+            }
+        }
         errorMessage = nil
         let requests = snapshot.subscriptions.compactMap { subscription in
             subscription.url.map { (id: subscription.id, url: $0) }
@@ -185,19 +191,14 @@ public final class ReaderLibrary {
     }
 
     public func articles(in scope: ReaderScope, search: String = "", order: ReaderArticleOrder = .newest) -> [Article] {
-        articles(in: scope, search: search, order: order, includingRead: [])
-    }
-
-    private func articles(in scope: ReaderScope, search: String, order: ReaderArticleOrder,
-                          includingRead: Set<String>) -> [Article] {
         let subscriptionIDs = subscriptionIDs(in: scope)
         let terms = search.split(whereSeparator: \.isWhitespace)
         let titles = Dictionary(snapshot.subscriptions.map { ($0.id, $0.title) },
                                 uniquingKeysWith: { first, _ in first })
         return snapshot.articles
             .filter { article in
-                let visitedInUnread = scope == .unread && includingRead.contains(article.id)
-                return (visitedInUnread || contains(article, in: scope, subscriptionIDs: subscriptionIDs))
+                (scope == .saved || !article.isRead || readSinceRefresh.contains(article.id))
+                    && contains(article, in: scope, subscriptionIDs: subscriptionIDs)
                     && Self.matches(article, terms: terms, sourceTitle: titles[article.subscriptionID])
             }
             .sorted { Self.precedes($0, $1, in: order) }
@@ -205,8 +206,8 @@ public final class ReaderLibrary {
 
     public func adjacentArticle(_ direction: ReaderArticleDirection, from selected: Article?,
                                 in scope: ReaderScope, search: String = "",
-                                order: ReaderArticleOrder = .newest, includingRead: Set<String> = []) -> Article? {
-        let articles = articles(in: scope, search: search, order: order, includingRead: includingRead)
+                                order: ReaderArticleOrder = .newest) -> Article? {
+        let articles = articles(in: scope, search: search, order: order)
         switch direction {
         case .next:
             guard let selected else { return articles.first }
@@ -225,7 +226,8 @@ public final class ReaderLibrary {
     }
 
     public func markRead(_ articleID: String, read: Bool = true) {
-        updateArticle(articleID) { $0.isRead = read }
+        let changed = updateArticle(articleID) { $0.isRead = read }
+        if changed && read { readSinceRefresh.insert(articleID) }
     }
 
     public func toggleSaved(_ articleID: String) {
@@ -235,12 +237,15 @@ public final class ReaderLibrary {
     public func markAllRead(in scope: ReaderScope) {
         let subscriptionIDs = subscriptionIDs(in: scope)
         var updated = snapshot
+        var newlyRead: Set<String> = []
         for index in snapshot.articles.indices where !snapshot.articles[index].isRead {
             if contains(snapshot.articles[index], in: scope, subscriptionIDs: subscriptionIDs) {
                 updated.articles[index].isRead = true
+                newlyRead.insert(snapshot.articles[index].id)
             }
         }
-        if updated != snapshot { try? commit(updated) }
+        guard !newlyRead.isEmpty, (try? commit(updated)) != nil else { return }
+        readSinceRefresh.formUnion(newlyRead)
     }
 
     public func unsubscribe(_ id: UUID) {
@@ -269,11 +274,13 @@ public final class ReaderLibrary {
         try? commit(updated)
     }
 
-    private func updateArticle(_ id: String, change: (inout Article) -> Void) {
-        guard let index = snapshot.articles.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    private func updateArticle(_ id: String, change: (inout Article) -> Void) -> Bool {
+        guard let index = snapshot.articles.firstIndex(where: { $0.id == id }) else { return false }
         var updated = snapshot
         change(&updated.articles[index])
-        if updated.articles[index] != snapshot.articles[index] { try? commit(updated) }
+        guard updated.articles[index] != snapshot.articles[index] else { return false }
+        return (try? commit(updated)) != nil
     }
 
     private func isSubscribed(to url: URL) -> Bool {
@@ -287,8 +294,7 @@ public final class ReaderLibrary {
 
     private func contains(_ article: Article, in scope: ReaderScope, subscriptionIDs: Set<UUID>) -> Bool {
         switch scope {
-        case .all: true
-        case .unread: !article.isRead
+        case .all, .unread: true
         case .saved: article.isSaved
         case .subscription(let id): article.subscriptionID == id
         case .category: subscriptionIDs.contains(article.subscriptionID)
