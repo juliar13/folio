@@ -10,12 +10,14 @@ struct SidebarFeeds {
 
     private let subscriptionsByCategory: [String: [Subscription]]
     let unreadCounts: [UUID: Int]
+    let savedCount: Int
 
     init(snapshot: LibrarySnapshot) {
         subscriptionsByCategory = Dictionary(grouping: snapshot.subscriptions, by: \.category)
         unreadCounts = snapshot.articles.reduce(into: [:]) { counts, article in
             if !article.isRead { counts[article.subscriptionID, default: 0] += 1 }
         }
+        savedCount = snapshot.articles.count { $0.isSaved }
     }
 
     func group(_ category: String, showsFeedsWithoutUnread: Bool) -> Group {
@@ -90,7 +92,7 @@ struct LibrarySidebar: View {
                     sectionTitle("ライブラリ")
                     libraryRow("すべての記事", icon: "square.stack", destination: .all)
                     libraryRow("未読", icon: "circle", destination: .unread, count: feeds.unreadCounts.values.reduce(0, +))
-                    libraryRow("保存済み", icon: "bookmark", destination: .saved)
+                    libraryRow("保存済み", icon: "bookmark", destination: .saved, count: feeds.savedCount)
 
                     if !sources.isEmpty {
                         sectionTitle("購読フィード")
@@ -132,7 +134,7 @@ struct LibrarySidebar: View {
                 Text(title)
                     .font(.system(size: 12, weight: scope == destination ? .semibold : .medium))
                 Spacer(minLength: 3)
-                if let count { countLabel(count, prominent: true) }
+                if let count { countLabel(count, kind: title, prominent: true) }
             }
             .padding(.horizontal, 8)
             .frame(height: 34)
@@ -236,14 +238,14 @@ struct LibrarySidebar: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func countLabel(_ count: Int, prominent: Bool = false) -> some View {
+    private func countLabel(_ count: Int, kind: String = "未読", prominent: Bool = false) -> some View {
         Text(count.formatted())
             .font(.system(size: 10, weight: .semibold, design: .monospaced))
             .foregroundStyle(prominent ? palette.accent : palette.faint)
             .padding(.horizontal, prominent ? 6 : 1)
             .padding(.vertical, 2)
             .background(prominent ? palette.accentSoft : .clear, in: Capsule())
-            .accessibilityLabel("未読 \(count) 件")
+            .accessibilityLabel("\(kind) \(count) 件")
     }
 
     private var footer: some View {

@@ -4,6 +4,32 @@ import Testing
 
 @MainActor
 struct LibrarySidebarTests {
+    @Test func savedCountIncludesReadAndUnreadArticlesAndFollowsBookmarkChanges() {
+        let firstFeed = Subscription(title: "First feed", url: nil, category: "Blog")
+        let secondFeed = Subscription(title: "Second feed", url: nil)
+        let read = Article(subscriptionID: firstFeed.id, entry: .init(id: "read", title: "Read"), isRead: true, isSaved: true)
+        let unread = Article(subscriptionID: secondFeed.id, entry: .init(id: "unread", title: "Unread"), isSaved: true)
+        let unsaved = Article(subscriptionID: firstFeed.id, entry: .init(id: "unsaved", title: "Unsaved"))
+        let library = ReaderLibrary(
+            initial: .init(subscriptions: [firstFeed, secondFeed], articles: [read, unread, unsaved]),
+            client: FeedClient()
+        )
+
+        #expect(SidebarFeeds(snapshot: library.snapshot).savedCount == 2)
+
+        library.markRead(unread.id)
+        #expect(SidebarFeeds(snapshot: library.snapshot).savedCount == 2)
+
+        library.toggleSaved(read.id)
+        #expect(SidebarFeeds(snapshot: library.snapshot).savedCount == 1)
+
+        library.toggleSaved(unread.id)
+        #expect(SidebarFeeds(snapshot: library.snapshot).savedCount == 0)
+
+        library.toggleSaved(unsaved.id)
+        #expect(SidebarFeeds(snapshot: library.snapshot).savedCount == 1)
+    }
+
     @Test func keepsUnreadFeedsVisibleAndRevealsZeroUnreadFeedsWithinTheirOwnGroup() {
         let readFeed = Subscription(title: "Read feed", url: nil, category: "Blog")
         let unreadFeed = Subscription(title: "Unread feed", url: nil, category: "Blog")
