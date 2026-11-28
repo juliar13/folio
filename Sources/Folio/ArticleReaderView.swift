@@ -14,21 +14,40 @@ struct ArticleReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @State private var heldSummary: (articleID: String, points: [String]?)?
+    @State private var originalArticleID: Article.ID?
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
 
             if let article {
-                readerScroll(for: article)
-                .id(article.id)
-                .accessibilityIdentifier("article.reader")
+                readerContent(for: article)
+                    .id(article.id)
+                    .accessibilityIdentifier("article.reader")
             } else {
                 emptyReader
             }
         }
         .background(palette.paper)
-        .onChange(of: article?.id) { heldSummary = nil }
+        .onChange(of: article?.id) {
+            heldSummary = nil
+            originalArticleID = nil
+        }
+    }
+
+    private func readerContent(for article: Article) -> some View {
+        let originalURL = originalArticleID == article.id ? article.websiteURL : nil
+
+        return readerScroll(for: article)
+            .opacity(originalURL == nil ? 1 : 0)
+            .disabled(originalURL != nil)
+            .accessibilityHidden(originalURL != nil)
+            .overlay {
+                if let originalURL {
+                    ReaderOriginalPage(url: originalURL, palette: palette) { originalArticleID = nil }
+                        .id(originalURL)
+                }
+            }
     }
 
     @ViewBuilder
@@ -173,22 +192,33 @@ struct ArticleReaderView: View {
             }
 
             if let link = article.websiteURL {
-                Button {
-                    openURL(link)
-                } label: {
-                    Label("元の記事を読む", systemImage: "arrow.up.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 7))
+                HStack(spacing: 8) {
+                    originalButton("ブラウザで開く", symbol: "arrow.up.right", identifier: "article.original.browser") {
+                        openURL(link)
+                    }
+                    originalButton("Folio内で読む", symbol: "book", identifier: "article.original.inline") {
+                        originalArticleID = article.id
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(palette.accent)
                 .padding(.top, 27)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+    }
+
+    private func originalButton(_ title: String, symbol: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(palette.accent)
+        .accessibilityIdentifier(identifier)
     }
 
     private func generatedSummary(_ points: [String]) -> some View {

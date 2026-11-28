@@ -62,6 +62,41 @@ struct ArticleReaderViewTests {
         #expect(player.configuration.mediaTypesRequiringUserActionForPlayback == .all)
     }
 
+    @Test func opensTheOriginalInTheBrowserOrInTheArticlePane() async throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let url = try #require(URL(string: "http://127.0.0.1:1/article"))
+        let article = Article(subscriptionID: source.id, entry: .init(
+            id: "original", title: "図書館のお知らせ", link: url, content: "フィード本文"
+        ))
+        var openedURLs: [URL] = []
+        let window = readerWindow(article, source: source, store: nil, openURL: OpenURLAction {
+            openedURLs.append($0)
+            return .handled
+        })
+        let hosting = try #require(window.contentView)
+        #expect(webView(in: hosting) == nil)
+
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        // These points are inside the two footer buttons in the short, 640 × 600 reader fixture.
+        try click(x: 90, fromTop: 244, in: window)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(openedURLs == [url])
+        #expect(webView(in: hosting) == nil)
+
+        try click(x: 220, fromTop: 244, in: window)
+        try await Task.sleep(for: .milliseconds(50))
+        hosting.layoutSubtreeIfNeeded()
+        let page = try #require(webView(in: hosting))
+        #expect(!page.configuration.websiteDataStore.isPersistent)
+        #expect(openedURLs == [url])
+
+        try click(x: 90, fromTop: 75, in: window)
+        try await Task.sleep(for: .milliseconds(50))
+        hosting.layoutSubtreeIfNeeded()
+        #expect(webView(in: hosting) == nil)
+    }
+
     private func render(_ article: Article, source: Subscription, store: ArticleSummaryStore) throws -> Data {
         let window = readerWindow(article, source: source, store: store)
         let hosting = try #require(window.contentView)
@@ -70,11 +105,13 @@ struct ArticleReaderViewTests {
         return try #require(image.tiffRepresentation)
     }
 
-    private func readerWindow(_ article: Article, source: Subscription, store: ArticleSummaryStore?) -> NSWindow {
+    private func readerWindow(_ article: Article, source: Subscription, store: ArticleSummaryStore?,
+                              openURL: OpenURLAction = OpenURLAction { _ in .discarded }) -> NSWindow {
         let view = ArticleReaderView(article: article, subscription: source, summaries: store,
                                      onToggleRead: {}, onToggleSaved: {})
             .frame(width: 640, height: 600)
             .environment(\.colorScheme, .light)
+            .environment(\.openURL, openURL)
         _ = NSApplication.shared
         let bounds = NSRect(x: 0, y: 0, width: 640, height: 600)
         let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
@@ -86,5 +123,17 @@ struct ArticleReaderViewTests {
 
     private func webView(in view: NSView) -> WKWebView? {
         (view as? WKWebView) ?? view.subviews.lazy.compactMap { webView(in: $0) }.first
+    }
+
+    private func click(x: CGFloat, fromTop: CGFloat, in window: NSWindow) throws {
+        let content = try #require(window.contentView)
+        let y = content.isFlipped ? fromTop : content.bounds.height - fromTop
+        let location = content.convert(NSPoint(x: x, y: y), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
     }
 }
