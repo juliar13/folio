@@ -1,0 +1,353 @@
+import Foundation
+import Observation
+
+public enum LibraryError: LocalizedError, Equatable {
+    case invalidURL
+    case alreadySubscribed
+    case invalidOPML
+    case persistenceUnavailable
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL: "WebサイトまたはフィードのURLを入力してください。"
+        case .alreadySubscribed: "このフィードはすでに購読しています。"
+        case .invalidOPML: "OPML ファイルを読み込めませんでした。"
+        case .persistenceUnavailable: "ライブラリに変更を保存できませんでした。"
+        }
+    }
+}
+
+@MainActor
+@Observable
+public final class ReaderLibrary {
+    public private(set) var snapshot: LibrarySnapshot
+    public private(set) var isRefreshing = false
+    public private(set) var persistenceError: String?
+    public var errorMessage: String?
+
+    public var isAdding: Bool { !pendingURLs.isEmpty }
+
+    public var categories: [String] {
+        Set(snapshot.subscriptions.map(\.category).filter { !$0.isEmpty }).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+
+    private let fileURL: URL?
+    private let client: any FeedLoading
+    private var canWrite = true
+    private var pendingURLs: Set<URL> = []
+
+    public init(fileURL: URL? = nil, initial: LibrarySnapshot = .init(), client: any FeedLoading) {
+        self.fileURL = fileURL
+        self.client = client
+        self.snapshot = initial
+
+        guard let fileURL else { return }
+        do {
+            snapshot = try JSONDecoder().decode(LibrarySnapshot.self, from: Data(contentsOf: fileURL))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // The first library change will create the file.
+        } catch {
+            snapshot = .init()
+            canWrite = false
+            persistenceError = "ライブラリを開けませんでした。\(error.localizedDescription)"
+        }
+    }
+
+    @discardableResult
+    public func add(_ input: String, category: String = "") async throws -> Subscription {
+        guard canWrite else { throw LibraryError.persistenceUnavailable }
+        guard let url = Self.address(from: input) else { throw LibraryError.invalidURL }
+        guard !isSubscribed(to: url), pendingURLs.insert(url).inserted else {
+            throw LibraryError.alreadySubscribed
+        }
+        defer { pendingURLs.remove(url) }
+
+        let feed = try await client.fetch(url)
+        try Task.checkCancellation()
+        guard let canonicalURL = Self.normalized(feed.url) else { throw LibraryError.invalidURL }
+        guard !isSubscribed(to: canonicalURL) else { throw LibraryError.alreadySubscribed }
+
+        let tints = FeedTint.allCases
+        let subscription = Subscription(
+            title: feed.document.title,
+            url: canonicalURL,
+            websiteURL: feed.document.websiteURL,
+            category: category.trimmingCharacters(in: .whitespacesAndNewlines),
+            tint: tints[snapshot.subscriptions.count % tints.count]
+        )
+        var updated = snapshot
+        updated.subscriptions.append(subscription)
+        var articleIndices = [String: Int]()
+        Self.merge(feed.document.entries, into: &updated.articles, for: subscription.id,
+                   indices: &articleIndices, receivedAt: Date())
+        try commit(updated)
+        return subscription
+    }
+
+    public func refresh() async {
+        guard !isRefreshing, canWrite else { return }
+        errorMessage = nil
+        let requests = snapshot.subscriptions.compactMap { subscription in
+            subscription.url.map { (id: subscription.id, url: $0) }
+        }
+        guard !requests.isEmpty else { return }
+
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let client = self.client
+        let results = await withTaskGroup(of: RefreshResult.self) { group in
+            for request in requests {
+                group.addTask {
+                    do {
+                        let feed = try await client.fetch(request.url)
+                        return RefreshResult(id: request.id, result: .success(feed))
+                    } catch {
+                        return RefreshResult(id: request.id, result: .failure(error))
+                    }
+                }
+            }
+            var results = [UUID: Result<FetchedFeed, any Error>]()
+            for await outcome in group { results[outcome.id] = outcome.result }
+            return results
+        }
+        guard !Task.isCancelled else { return }
+
+        var updated = snapshot
+        var articleIndices = Dictionary(updated.articles.enumerated().map { ($0.element.id, $0.offset) },
+                                        uniquingKeysWith: { first, _ in first })
+        let now = Date()
+        var failures: [String] = []
+        var firstError: (any Error)?
+        var didRefresh = false
+        for index in updated.subscriptions.indices {
+            let subscription = updated.subscriptions[index]
+            switch results[subscription.id] {
+            case .success(let feed):
+                updated.subscriptions[index].title = feed.document.title
+                if let websiteURL = feed.document.websiteURL {
+                    updated.subscriptions[index].websiteURL = websiteURL
+                }
+                Self.merge(feed.document.entries, into: &updated.articles, for: subscription.id,
+                           indices: &articleIndices, receivedAt: now)
+                didRefresh = true
+            case .failure(let error) where !(error is CancellationError):
+                failures.append(subscription.title)
+                if firstError == nil { firstError = error }
+            default:
+                break
+            }
+        }
+        if let firstError {
+            let names = failures.prefix(3).joined(separator: "、")
+            errorMessage = "\(failures.count)件のフィードを更新できませんでした（\(names)）。\(firstError.localizedDescription)"
+        }
+        if didRefresh {
+            updated.lastRefresh = now
+            try? commit(updated)
+        }
+    }
+
+    @discardableResult
+    public func importOPML(_ data: Data) throws -> (added: Int, skipped: Int) {
+        let feeds = try OPMLParser.parse(data)
+        var updated = snapshot
+        var urls = Set(updated.subscriptions.compactMap { $0.url.flatMap(Self.normalized) })
+        let tints = FeedTint.allCases
+        for feed in feeds {
+            let address = feed.address.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: address).flatMap(Self.normalized), urls.insert(url).inserted else { continue }
+            let website = feed.website.flatMap { URL(string: $0) }.flatMap(Self.normalized)
+            let subscription = Subscription(
+                title: feed.title ?? url.host() ?? url.absoluteString, url: url, websiteURL: website,
+                category: feed.category, tint: tints[updated.subscriptions.count % tints.count]
+            )
+            updated.subscriptions.append(subscription)
+        }
+        let added = updated.subscriptions.count - snapshot.subscriptions.count
+        if added > 0 { try commit(updated) }
+        return (added, feeds.count - added)
+    }
+
+    public func exportOPML() -> Data {
+        OPMLWriter.encode(snapshot.subscriptions)
+    }
+
+    public func articles(in scope: ReaderScope, search: String = "") -> [Article] {
+        let subscriptionIDs = subscriptionIDs(in: scope)
+        let terms = search.split(whereSeparator: \.isWhitespace)
+        let titles = Dictionary(snapshot.subscriptions.map { ($0.id, $0.title) },
+                                uniquingKeysWith: { first, _ in first })
+        return snapshot.articles
+            .filter { article in
+                contains(article, in: scope, subscriptionIDs: subscriptionIDs)
+                    && Self.matches(article, terms: terms, sourceTitle: titles[article.subscriptionID])
+            }
+            .sorted(by: Self.newestFirst)
+    }
+
+    public func unreadCount(in scope: ReaderScope) -> Int {
+        let subscriptionIDs = subscriptionIDs(in: scope)
+        return snapshot.articles.count {
+            !$0.isRead && contains($0, in: scope, subscriptionIDs: subscriptionIDs)
+        }
+    }
+
+    public func markRead(_ articleID: String, read: Bool = true) {
+        updateArticle(articleID) { $0.isRead = read }
+    }
+
+    public func toggleSaved(_ articleID: String) {
+        updateArticle(articleID) { $0.isSaved.toggle() }
+    }
+
+    public func markAllRead(in scope: ReaderScope) {
+        let subscriptionIDs = subscriptionIDs(in: scope)
+        var updated = snapshot
+        for index in snapshot.articles.indices where !snapshot.articles[index].isRead {
+            if contains(snapshot.articles[index], in: scope, subscriptionIDs: subscriptionIDs) {
+                updated.articles[index].isRead = true
+            }
+        }
+        if updated != snapshot { try? commit(updated) }
+    }
+
+    public func unsubscribe(_ id: UUID) {
+        removeSubscriptions { $0.id == id }
+    }
+
+    public func removeSampleSubscriptions() {
+        removeSubscriptions { $0.url == nil }
+    }
+
+    private func removeSubscriptions(where shouldRemove: (Subscription) -> Bool) {
+        let ids = Set(snapshot.subscriptions.filter(shouldRemove).map(\.id))
+        guard !ids.isEmpty else { return }
+        var updated = snapshot
+        updated.subscriptions.removeAll { ids.contains($0.id) }
+        updated.articles.removeAll { ids.contains($0.subscriptionID) }
+        try? commit(updated)
+    }
+
+    public func setCategory(_ category: String, for id: UUID) {
+        let name = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = snapshot.subscriptions.firstIndex(where: { $0.id == id }),
+              snapshot.subscriptions[index].category != name else { return }
+        var updated = snapshot
+        updated.subscriptions[index].category = name
+        try? commit(updated)
+    }
+
+    private func updateArticle(_ id: String, change: (inout Article) -> Void) {
+        guard let index = snapshot.articles.firstIndex(where: { $0.id == id }) else { return }
+        var updated = snapshot
+        change(&updated.articles[index])
+        if updated.articles[index] != snapshot.articles[index] { try? commit(updated) }
+    }
+
+    private func isSubscribed(to url: URL) -> Bool {
+        snapshot.subscriptions.contains { $0.url.flatMap(Self.normalized) == url }
+    }
+
+    private func subscriptionIDs(in scope: ReaderScope) -> Set<UUID> {
+        guard case .category(let category) = scope else { return [] }
+        return Set(snapshot.subscriptions.lazy.filter { $0.category == category }.map(\.id))
+    }
+
+    private func contains(_ article: Article, in scope: ReaderScope, subscriptionIDs: Set<UUID>) -> Bool {
+        switch scope {
+        case .all: true
+        case .unread: !article.isRead
+        case .saved: article.isSaved
+        case .subscription(let id): article.subscriptionID == id
+        case .category: subscriptionIDs.contains(article.subscriptionID)
+        }
+    }
+
+    private func commit(_ updated: LibrarySnapshot) throws {
+        guard canWrite else { throw LibraryError.persistenceUnavailable }
+        if let fileURL {
+            do {
+                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try JSONEncoder().encode(updated).write(to: fileURL, options: .atomic)
+            } catch {
+                persistenceError = "ライブラリを保存できませんでした。\(error.localizedDescription)"
+                throw LibraryError.persistenceUnavailable
+            }
+        }
+        snapshot = updated
+        persistenceError = nil
+    }
+
+    private struct RefreshResult: Sendable {
+        let id: UUID
+        let result: Result<FetchedFeed, any Error>
+    }
+
+    private static func merge(_ entries: [FeedEntry], into articles: inout [Article], for id: UUID,
+                              indices: inout [String: Int], receivedAt: Date) {
+        var seen: Set<String> = []
+        for entry in entries where seen.insert(entry.id).inserted {
+            let article = Article(subscriptionID: id, entry: entry, receivedAt: receivedAt)
+            if let index = indices[article.id] {
+                let previous = articles[index].entry
+                var updated = entry
+                updated.link = entry.link ?? previous.link
+                updated.author = entry.author ?? previous.author
+                updated.publishedAt = entry.publishedAt ?? previous.publishedAt
+                updated.imageURL = entry.imageURL ?? previous.imageURL
+                if entry.summary.isEmpty { updated.summary = previous.summary }
+                if entry.content.isEmpty { updated.content = previous.content }
+                articles[index].entry = updated
+            } else {
+                indices[article.id] = articles.count
+                articles.append(article)
+            }
+        }
+    }
+
+    private static func matches(_ article: Article, terms: [Substring], sourceTitle: String?) -> Bool {
+        guard !terms.isEmpty else { return true }
+        let entry = article.entry
+        let body = ArticleBodyText.plainText(from: entry.content)
+        let contents = [entry.title, entry.summary, body, entry.author ?? "", sourceTitle ?? ""]
+            .joined(separator: " ")
+        return terms.allSatisfy { contents.range(of: $0, options: [
+            .caseInsensitive, .diacriticInsensitive, .widthInsensitive,
+        ]) != nil }
+    }
+
+    private nonisolated static func newestFirst(_ lhs: Article, _ rhs: Article) -> Bool {
+        let left = lhs.entry.publishedAt ?? lhs.receivedAt
+        let right = rhs.entry.publishedAt ?? rhs.receivedAt
+        if left != right { return left > right }
+        if lhs.receivedAt != rhs.receivedAt { return lhs.receivedAt > rhs.receivedAt }
+        return lhs.id < rhs.id
+    }
+
+    private static func address(from input: String) -> URL? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        if value.hasPrefix("//") { return URL(string: "https:" + value).flatMap(normalized) }
+        let address = value.contains("://") ? value : "https://" + value
+        return URL(string: address).flatMap(normalized)
+    }
+
+    private static func normalized(_ url: URL) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              let scheme = components.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              let host = components.host?.lowercased(), !host.isEmpty,
+              !host.contains(where: \.isWhitespace),
+              components.user == nil, components.password == nil else { return nil }
+        components.scheme = scheme
+        components.host = host
+        components.fragment = nil
+        if components.path.isEmpty { components.path = "/" }
+        if (scheme == "https" && components.port == 443) || (scheme == "http" && components.port == 80) {
+            components.port = nil
+        }
+        return components.url
+    }
+}

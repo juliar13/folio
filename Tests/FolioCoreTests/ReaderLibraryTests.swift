@@ -1,0 +1,283 @@
+import Foundation
+import Testing
+@testable import FolioCore
+
+@MainActor
+struct ReaderLibraryTests {
+    @Test func addsFeedOnceEvenWhenAnotherAddressFindsTheSameFeed() async throws {
+        let original = try #require(URL(string: "https://example.org/"))
+        let canonical = try #require(URL(string: "https://example.org/feed.xml"))
+        let feed = FetchedFeed(
+            url: canonical,
+            document: FeedDocument(title: "Example", websiteURL: original, entries: [
+                FeedEntry(id: "1", title: "First"),
+                FeedEntry(id: "1", title: "Duplicate"),
+            ])
+        )
+        let client = ScriptedLoader(responses: [original: [.success(feed), .success(feed)]])
+        let library = ReaderLibrary(client: client)
+
+        let subscription = try await library.add("  EXAMPLE.org#section  ", category: "  読書 ")
+
+        #expect(subscription.url == canonical)
+        #expect(subscription.category == "読書")
+        #expect(library.categories == ["読書"])
+        #expect(library.snapshot.articles.map(\.entry.title) == ["First"])
+        await #expect(throws: LibraryError.alreadySubscribed) { try await library.add(canonical.absoluteString) }
+        await #expect(throws: LibraryError.alreadySubscribed) { try await library.add(original.absoluteString) }
+        #expect(library.snapshot.subscriptions == [subscription])
+        #expect(await client.requests == [original, original])
+    }
+
+    @Test func rejectsInvalidAddressesBeforeLoading() async {
+        let client = ScriptedLoader(responses: [:])
+        let library = ReaderLibrary(client: client)
+
+        for input in [" ", "https://", "ftp://example.org/feed", "https://me:secret@example.org/feed"] {
+            await #expect(throws: LibraryError.invalidURL) { try await library.add(input) }
+        }
+        #expect(await client.requests.isEmpty)
+        #expect(library.snapshot.subscriptions.isEmpty)
+    }
+
+    @Test func refreshUpdatesEntriesKeepsHistoryAndReportsPartialFailure() async throws {
+        let firstURL = try #require(URL(string: "https://first.example/feed"))
+        let secondURL = try #require(URL(string: "https://second.example/feed"))
+        let first = Subscription(title: "First", url: firstURL)
+        let second = Subscription(title: "Second", url: secondURL)
+        let original = Article(subscriptionID: first.id, entry: FeedEntry(
+            id: "1", title: "Original", content: "<p>Full article</p>",
+            publishedAt: Date(timeIntervalSince1970: 1_000)
+        ))
+        let old = Article(subscriptionID: first.id, entry: FeedEntry(id: "2", title: "Archived"))
+        let other = Article(subscriptionID: second.id, entry: FeedEntry(id: "1", title: "Offline"))
+        let refreshed = FetchedFeed(url: firstURL, document: FeedDocument(title: "First revised", entries: [
+            FeedEntry(id: "1", title: "Revised article"),
+            FeedEntry(id: "3", title: "New article"),
+        ]))
+        let client = ScriptedLoader(responses: [firstURL: [.success(refreshed)], secondURL: [.failure(.offline)]])
+        let library = ReaderLibrary(
+            initial: LibrarySnapshot(subscriptions: [first, second], articles: [original, old, other]),
+            client: client
+        )
+        library.markRead(original.id)
+        library.toggleSaved(original.id)
+
+        await library.refresh()
+
+        let articles = library.articles(in: .subscription(first.id))
+        #expect(Set(articles.map(\.entry.title)) == ["Revised article", "Archived", "New article"])
+        let revised = try #require(articles.first { $0.id == original.id })
+        #expect(revised.isRead && revised.isSaved)
+        #expect(revised.receivedAt == original.receivedAt)
+        #expect(revised.entry.content == original.entry.content)
+        #expect(revised.entry.publishedAt == original.entry.publishedAt)
+        #expect(library.articles(in: .subscription(second.id)) == [other])
+        #expect(library.snapshot.subscriptions.first?.title == "First revised")
+        #expect(library.snapshot.lastRefresh != nil)
+        #expect(library.errorMessage?.contains("Second") == true)
+        #expect(!library.isRefreshing)
+    }
+
+    @Test func keepsLastSuccessfulRefreshDateWhenEveryFeedFails() async throws {
+        let url = try #require(URL(string: "https://example.org/feed"))
+        let lastSuccess = Date(timeIntervalSince1970: 100)
+        let client = ScriptedLoader(responses: [url: [.failure(.offline)]])
+        let library = ReaderLibrary(
+            initial: LibrarySnapshot(
+                subscriptions: [Subscription(title: "Example", url: url)],
+                lastRefresh: lastSuccess
+            ),
+            client: client
+        )
+
+        await library.refresh()
+
+        #expect(library.snapshot.lastRefresh == lastSuccess)
+        #expect(library.errorMessage?.contains("Example") == true)
+    }
+
+    @Test func filtersByScopeAndSearchAndMarksOnlyThatScopeRead() {
+        let writing = Subscription(title: "編集室", url: nil, category: "制作")
+        let field = Subscription(title: "Field Notes", url: nil, category: "日々")
+        let older = Article(subscriptionID: writing.id, entry: FeedEntry(
+            id: "1", title: "Café", summary: "静かな場所", publishedAt: Date(timeIntervalSince1970: 100)
+        ), isSaved: true)
+        let newest = Article(subscriptionID: field.id, entry: FeedEntry(
+            id: "1", title: "Quiet hours", author: "Mina", publishedAt: Date(timeIntervalSince1970: 300)
+        ))
+        let middle = Article(subscriptionID: writing.id, entry: FeedEntry(
+            id: "2", title: "ノート", publishedAt: Date(timeIntervalSince1970: 200)
+        ), isRead: true)
+        let library = ReaderLibrary(
+            initial: LibrarySnapshot(subscriptions: [writing, field], articles: [older, newest, middle]),
+            client: ScriptedLoader(responses: [:])
+        )
+
+        #expect(library.articles(in: .all).map(\.id) == [newest.id, middle.id, older.id])
+        #expect(library.articles(in: .unread).map(\.id) == [newest.id, older.id])
+        #expect(library.articles(in: .saved).map(\.id) == [older.id])
+        #expect(library.articles(in: .all, search: "  ｃａｆｅ   静かな  ").map(\.id) == [older.id])
+        #expect(library.articles(in: .all, search: "mina notes").map(\.id) == [newest.id])
+        #expect(library.unreadCount(in: .category("制作")) == 1)
+
+        library.markAllRead(in: .category("制作"))
+        library.setCategory("  制作 ", for: field.id)
+        #expect(library.unreadCount(in: .all) == 1)
+        #expect(library.categories == ["制作"])
+        #expect(library.articles(in: .category("制作")).count == 3)
+
+        library.unsubscribe(writing.id)
+        #expect(library.snapshot.subscriptions.map(\.id) == [field.id])
+        #expect(library.snapshot.articles.map(\.id) == [newest.id])
+    }
+
+    @Test func searchUsesTheVisibleArticleBody() {
+        let source = Subscription(title: "Field Notes", url: nil)
+        let article = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "1", title: "Field Record", summary: "A short update",
+            content: "<p>Soft<em>ware</em> et r&eacute;sum&eacute;</p><style>.hiddenclass { color: blue; }</style>"
+        ))
+        let library = ReaderLibrary(
+            initial: LibrarySnapshot(subscriptions: [source], articles: [article]),
+            client: ScriptedLoader(responses: [:])
+        )
+
+        #expect(library.articles(in: .all, search: "software resume") == [article])
+        #expect(library.articles(in: .all, search: "hiddenclass").isEmpty)
+    }
+
+    @Test func persistsMutationsAndUsesExistingStateAtTheNextLaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("library.json")
+        let url = try #require(URL(string: "https://example.org/feed"))
+        let feed = FetchedFeed(url: url, document: FeedDocument(title: "Example", entries: [
+            FeedEntry(id: "1", title: "First"),
+        ]))
+        let client = ScriptedLoader(responses: [url: [.success(feed)]])
+        let library = ReaderLibrary(fileURL: file, client: client)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+
+        let subscription = try await library.add(url.absoluteString)
+        let article = try #require(library.snapshot.articles.first)
+        library.markRead(article.id)
+        library.toggleSaved(article.id)
+        library.setCategory("制作", for: subscription.id)
+
+        let relaunch = ReaderLibrary(
+            fileURL: file,
+            initial: LibrarySnapshot(subscriptions: [Subscription(title: "Sample", url: nil)]),
+            client: client
+        )
+        #expect(relaunch.snapshot == library.snapshot)
+        #expect(relaunch.persistenceError == nil)
+        #expect(relaunch.unreadCount(in: .all) == 0)
+    }
+
+    @Test func preservesAnUnreadableLibraryInsteadOfWritingOverIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("library.json")
+        let originalData = Data("broken library".utf8)
+        try originalData.write(to: file)
+        let url = try #require(URL(string: "https://example.org/feed"))
+        let client = ScriptedLoader(responses: [:])
+        let library = ReaderLibrary(fileURL: file, client: client)
+
+        #expect(library.persistenceError != nil)
+        await #expect(throws: LibraryError.persistenceUnavailable) { try await library.add(url.absoluteString) }
+        #expect(try Data(contentsOf: file) == originalData)
+        #expect(await client.requests.isEmpty)
+    }
+
+    @Test func completedRefreshDoesNotRestoreAnUnsubscribedFeed() async throws {
+        let url = try #require(URL(string: "https://example.org/feed"))
+        let subscription = Subscription(title: "Example", url: url)
+        let result = FetchedFeed(url: url, document: FeedDocument(title: "Example", entries: [
+            FeedEntry(id: "1", title: "First"),
+        ]))
+        let client = PausingLoader()
+        let library = ReaderLibrary(initial: LibrarySnapshot(subscriptions: [subscription]), client: client)
+        let refresh = Task { await library.refresh() }
+        await client.waitUntilLoading()
+
+        library.unsubscribe(subscription.id)
+        await client.complete(result)
+        await refresh.value
+
+        #expect(library.snapshot.subscriptions.isEmpty)
+        #expect(library.snapshot.articles.isEmpty)
+    }
+
+    @Test func removingSamplesKeepsRealSubscriptionsAndTheirSavedArticles() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("library.json")
+        let url = try #require(URL(string: "https://example.org/feed"))
+        let firstSample = Subscription(title: "Sample 1", url: nil)
+        let secondSample = Subscription(title: "Sample 2", url: nil, category: "Samples")
+        let real = Subscription(title: "Real feed", url: url)
+        let entry = FeedEntry(id: "entry", title: "Article")
+        let realArticle = Article(subscriptionID: real.id, entry: entry, isSaved: true)
+        let snapshot = LibrarySnapshot(subscriptions: [firstSample, real, secondSample], articles: [
+            Article(subscriptionID: firstSample.id, entry: entry, isSaved: true),
+            realArticle,
+            Article(subscriptionID: secondSample.id, entry: entry),
+        ])
+        let client = ScriptedLoader(responses: [:])
+        let library = ReaderLibrary(fileURL: file, initial: snapshot, client: client)
+
+        library.removeSampleSubscriptions()
+
+        let reopened = ReaderLibrary(fileURL: file, initial: snapshot, client: client)
+        #expect(reopened.snapshot.subscriptions == [real])
+        #expect(reopened.snapshot.articles == [realArticle])
+    }
+}
+
+private enum TestFeedError: Error {
+    case offline
+}
+
+private actor ScriptedLoader: FeedLoading {
+    let responses: [URL: [Result<FetchedFeed, TestFeedError>]]
+    private(set) var requests: [URL] = []
+
+    init(responses: [URL: [Result<FetchedFeed, TestFeedError>]]) {
+        self.responses = responses
+    }
+
+    func fetch(_ url: URL) async throws -> FetchedFeed {
+        let index = requests.filter { $0 == url }.count
+        requests.append(url)
+        guard let results = responses[url], results.indices.contains(index) else {
+            throw TestFeedError.offline
+        }
+        return try results[index].get()
+    }
+}
+
+private actor PausingLoader: FeedLoading {
+    private var fetchContinuation: CheckedContinuation<FetchedFeed, any Error>?
+    private var waitContinuation: CheckedContinuation<Void, Never>?
+
+    func fetch(_ url: URL) async throws -> FetchedFeed {
+        try await withCheckedThrowingContinuation { continuation in
+            fetchContinuation = continuation
+            waitContinuation?.resume()
+            waitContinuation = nil
+        }
+    }
+
+    func waitUntilLoading() async {
+        guard fetchContinuation == nil else { return }
+        await withCheckedContinuation { waitContinuation = $0 }
+    }
+
+    func complete(_ result: FetchedFeed) {
+        fetchContinuation?.resume(returning: result)
+        fetchContinuation = nil
+    }
+}

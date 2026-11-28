@@ -1,0 +1,113 @@
+import Foundation
+
+public struct FeedEntry: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public var title: String
+    public var link: URL?
+    public var summary: String
+    public var content: String
+    public var author: String?
+    public var publishedAt: Date?
+    public var imageURL: URL?
+
+    public init(id: String, title: String, link: URL? = nil, summary: String = "", content: String = "",
+                author: String? = nil, publishedAt: Date? = nil, imageURL: URL? = nil) {
+        self.id = id
+        self.title = title
+        self.link = link
+        self.summary = summary
+        self.content = content
+        self.author = author
+        self.publishedAt = publishedAt
+        self.imageURL = imageURL
+    }
+}
+
+public struct FeedDocument: Equatable, Sendable {
+    public let title: String
+    public let websiteURL: URL?
+    public let entries: [FeedEntry]
+
+    public init(title: String, websiteURL: URL? = nil, entries: [FeedEntry]) {
+        self.title = title
+        self.websiteURL = websiteURL
+        self.entries = entries
+    }
+}
+
+public struct FetchedFeed: Equatable, Sendable {
+    public let url: URL
+    public let document: FeedDocument
+
+    public init(url: URL, document: FeedDocument) {
+        self.url = url
+        self.document = document
+    }
+}
+
+public protocol FeedLoading: Sendable {
+    func fetch(_ url: URL) async throws -> FetchedFeed
+}
+
+public enum FeedTint: String, CaseIterable, Codable, Sendable {
+    case green, blue, orange, purple, rose, gold
+}
+
+public struct Subscription: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var url: URL?
+    public var websiteURL: URL?
+    public var category: String
+    public var symbol: String
+    public var tint: FeedTint
+
+    public init(id: UUID = UUID(), title: String, url: URL?, websiteURL: URL? = nil,
+                category: String = "", symbol: String = "dot.radiowaves.up.forward", tint: FeedTint = .green) {
+        self.id = id
+        self.title = title
+        self.url = url
+        self.websiteURL = websiteURL
+        self.category = category
+        self.symbol = symbol
+        self.tint = tint
+    }
+}
+
+public struct Article: Identifiable, Codable, Equatable, Sendable {
+    public var id: String { "\(subscriptionID.uuidString)/\(entry.id)" }
+    public let subscriptionID: UUID
+    public var entry: FeedEntry
+    public var receivedAt: Date
+    public var isRead: Bool
+    public var isSaved: Bool
+    public var localImage: String?
+
+    public init(subscriptionID: UUID, entry: FeedEntry, receivedAt: Date = Date(),
+                isRead: Bool = false, isSaved: Bool = false, localImage: String? = nil) {
+        self.subscriptionID = subscriptionID
+        self.entry = entry
+        self.receivedAt = receivedAt
+        self.isRead = isRead
+        self.isSaved = isSaved
+        self.localImage = localImage
+    }
+}
+
+public struct LibrarySnapshot: Codable, Equatable, Sendable {
+    public var subscriptions: [Subscription]
+    public var articles: [Article]
+    public var lastRefresh: Date?
+
+    public init(subscriptions: [Subscription] = [], articles: [Article] = [], lastRefresh: Date? = nil) {
+        self.subscriptions = subscriptions
+        self.articles = articles
+        self.lastRefresh = lastRefresh
+    }
+}
+
+public enum ReaderScope: Hashable, Sendable {
+    case all, unread, saved
+    case subscription(UUID)
+    case category(String)
+}

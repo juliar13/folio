@@ -1,0 +1,272 @@
+import AppKit
+import FolioCore
+import SwiftUI
+
+struct ArticleListPane: View {
+    private enum SortOrder: String, CaseIterable {
+        case newest = "新しい順"
+        case oldest = "古い順"
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var searchFocused: Bool
+    let title: String
+    let scope: ReaderScope
+    let articles: [Article]
+    let sources: [UUID: Subscription]
+    let selectedID: String?
+    let searchRequest: Int
+    @Binding var query: String
+    let select: (Article) -> Void
+    let toggleRead: (Article) -> Void
+    let toggleSaved: (Article) -> Void
+    let markAllRead: () -> Void
+    let editCategory: (Subscription) -> Void
+    let removeFeed: (Subscription) -> Void
+    @State private var sortOrder: SortOrder = .newest
+
+    private var palette: FolioPalette { FolioPalette(colorScheme) }
+    private var hasSearch: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Rectangle().fill(palette.line).frame(height: 1).accessibilityHidden(true)
+            if articles.isEmpty {
+                emptyState
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(sortOrder == .newest ? articles : Array(articles.reversed())) { article in
+                            ArticleListRow(article: article, source: sources[article.subscriptionID], selected: selectedID == article.id) {
+                                select(article)
+                            }
+                            .contextMenu {
+                                Button(article.isRead ? "未読にする" : "既読にする") { toggleRead(article) }
+                                Button(article.isSaved ? "保存を解除" : "あとで読む") { toggleSaved(article) }
+                            }
+                            if selectedID != article.id {
+                                Rectangle().fill(palette.line.opacity(0.8))
+                                    .frame(height: 1).padding(.horizontal, 12).accessibilityHidden(true)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                }
+                .id(scope)
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .background(palette.list)
+        .onChange(of: searchRequest) { _, _ in searchFocused = true }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.muted)
+                    .accessibilityHidden(true)
+                TextField("記事を検索", text: $query, prompt: Text("記事を検索").foregroundStyle(palette.faint))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.ink)
+                    .focused($searchFocused)
+                    .accessibilityIdentifier("article-search")
+                    .onExitCommand {
+                        if query.isEmpty { searchFocused = false } else { query = "" }
+                    }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(palette.faint)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("検索をクリア")
+                } else {
+                    Text("⌘F")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.faint)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 33)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(searchFocused ? palette.accent : palette.line))
+
+            HStack {
+                Text(hasSearch ? "検索結果 \(articles.count) 件" : "\(articles.count) 件の記事")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.muted)
+                Spacer(minLength: 5)
+                Menu {
+                    Picker("並び順", selection: $sortOrder) {
+                        ForEach(SortOrder.allCases, id: \.self) { order in Text(order.rawValue).tag(order) }
+                    }
+                    Divider()
+                    Button("この一覧をすべて既読にする", action: markAllRead)
+                        .disabled(hasSearch || !articles.contains(where: { !$0.isRead }))
+                    if case .subscription(let id) = scope, let source = sources[id] {
+                        Divider()
+                        Button("カテゴリを編集…") { editCategory(source) }
+                        Button("購読を解除…", role: .destructive) { removeFeed(source) }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: sortOrder == .newest ? "arrow.down" : "arrow.up")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(sortOrder.rawValue).font(.system(size: 11, weight: .medium))
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.muted)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("記事の並び順と操作")
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 31)
+        .padding(.bottom, 12)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 7) {
+            Image(systemName: hasSearch ? "magnifyingglass" : scope == .saved ? "bookmark" : "tray")
+                .font(.system(size: 23, weight: .regular))
+                .foregroundStyle(palette.accent)
+                .frame(width: 47, height: 47)
+                .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+            Text(emptyTitle).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.ink)
+            Text(emptyText).font(.system(size: 12)).foregroundStyle(palette.muted)
+                .multilineTextAlignment(.center)
+        }
+        .padding(19)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var emptyTitle: String {
+        if hasSearch { return "記事が見つかりません" }
+        switch scope {
+        case .saved: return "保存済みの記事はありません"
+        case .unread: return "未読の記事はありません"
+        default: return "まだ記事がありません"
+        }
+    }
+
+    private var emptyText: String {
+        if hasSearch { return "別のキーワードで検索してください。" }
+        switch scope {
+        case .saved: return "記事のブックマークから保存できます。"
+        case .unread: return "新着記事はここに表示されます。"
+        case .all: return "フィードを追加して記事を読み始めましょう。"
+        default: return "フィードに記事が公開されると表示されます。"
+        }
+    }
+}
+
+private struct ArticleListRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let article: Article
+    let source: Subscription?
+    let selected: Bool
+    let open: () -> Void
+
+    private var palette: FolioPalette { FolioPalette(colorScheme) }
+    private static let shortDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.dateFormat = "M月d日"
+        return formatter
+    }()
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    if let source {
+                        FeedMark(subscription: source, size: 17)
+                        Text(source.title).font(.system(size: 10, weight: .semibold)).lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
+                    if article.isSaved {
+                        Image(systemName: "bookmark.fill").font(.system(size: 9)).foregroundStyle(palette.accent)
+                            .accessibilityLabel("保存済み")
+                    }
+                    Text(dateLabel).font(.system(size: 10, weight: .medium)).monospacedDigit()
+                }
+                .foregroundStyle(palette.muted)
+
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(article.entry.title)
+                            .font(.system(size: 14, weight: article.isRead && !selected ? .medium : .semibold))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(2)
+                        if !article.entry.summary.isEmpty {
+                            Text(article.entry.summary)
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.muted)
+                                .lineLimit(2)
+                                .lineSpacing(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let image = localThumbnail {
+                        Image(nsImage: image)
+                            .resizable().scaledToFill()
+                            .frame(width: 56, height: 40)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .accessibilityHidden(true)
+                    }
+                    if !article.isRead {
+                        Circle().fill(palette.accent).frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 69, alignment: .topLeading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .overlay(alignment: .leading) {
+                if selected {
+                    Capsule().fill(palette.accent).frame(width: 2, height: 35)
+                        .padding(.leading, 2).accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(FolioHoverStyle(fill: selected ? palette.selected : .clear, hover: palette.accentSoft, radius: 8))
+        .accessibilityValue(article.isRead ? "既読" : "未読")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var dateLabel: String {
+        let date = article.entry.publishedAt ?? article.receivedAt
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return "今日" }
+        if calendar.isDateInYesterday(date) { return "昨日" }
+        return Self.shortDate.string(from: date)
+    }
+
+    private var localThumbnail: NSImage? {
+        guard let name = article.localImage, let url = Bundle.module.url(forResource: name, withExtension: nil) else {
+            return nil
+        }
+        return NSImage(contentsOf: url)
+    }
+}

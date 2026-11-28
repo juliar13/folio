@@ -1,0 +1,12 @@
+version = 1
+name = "Folio"
+
+[[actions]]
+name = "起動"
+icon = "tool"
+command = "open dist/Folio.app"
+
+[[actions]]
+name = "ビルド"
+icon = "tool"
+command = "./Scripts/build-app.sh"

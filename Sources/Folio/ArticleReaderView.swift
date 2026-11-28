@@ -1,0 +1,309 @@
+import AppKit
+import FolioCore
+import SwiftUI
+
+struct ArticleReaderView: View {
+    var article: Article?
+    var subscription: Subscription?
+    let onToggleRead: () -> Void
+    let onToggleSaved: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+
+            if let article {
+                ScrollView {
+                    articlePage(article)
+                        .frame(maxWidth: 660, alignment: .leading)
+                        .padding(.horizontal, 38)
+                        .padding(.top, 39)
+                        .padding(.bottom, 52)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                }
+                .id(article.id)
+                .accessibilityIdentifier("article.reader")
+            } else {
+                emptyReader
+            }
+        }
+        .background(palette.paper)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 9) {
+            Text("ライブラリ")
+                .foregroundStyle(palette.muted)
+
+            if let subscription {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(palette.muted)
+                    .accessibilityHidden(true)
+
+                Text(subscription.title)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .foregroundStyle(palette.ink)
+            }
+
+            Spacer(minLength: 12)
+
+            if let article {
+                HStack(spacing: 4) {
+                    ReaderToolbarButton(
+                        symbol: article.isRead ? "checkmark.circle" : "circle",
+                        label: article.isRead ? "未読にする" : "既読にする",
+                        color: article.isRead ? palette.accent : palette.muted,
+                        identifier: "article.toggleRead",
+                        action: onToggleRead
+                    )
+                    ReaderToolbarButton(
+                        symbol: article.isSaved ? "bookmark.fill" : "bookmark",
+                        label: article.isSaved ? "保存を解除" : "あとで読むに保存",
+                        color: article.isSaved ? palette.accent : palette.muted,
+                        identifier: "article.toggleSaved",
+                        action: onToggleSaved
+                    )
+                    let link = websiteURL(for: article)
+                    ReaderToolbarButton(
+                        symbol: "arrow.up.right.square",
+                        label: "ブラウザで開く",
+                        color: palette.muted,
+                        identifier: "article.openWebsite"
+                    ) {
+                        if let link {
+                            openURL(link)
+                        }
+                    }
+                    .disabled(link == nil)
+                    .opacity(link == nil ? 0.4 : 1)
+                }
+            }
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 28)
+        .frame(height: 56)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.line)
+                .frame(height: 1)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func articlePage(_ article: Article) -> some View {
+        let summary = ArticleBodyText.plainText(from: article.entry.summary)
+        let content = ArticleBodyText.plainText(from: article.entry.content)
+        let showsSummary = !summary.isEmpty && summary != content
+
+        return VStack(alignment: .leading, spacing: 0) {
+            sourceLine(article)
+                .padding(.bottom, 17)
+
+            Text(article.entry.title)
+                .font(.custom("HiraMinProN-W6", size: 39, relativeTo: .largeTitle))
+                .foregroundStyle(palette.ink)
+                .lineSpacing(6)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+
+            if showsSummary {
+                Text(summary)
+                    .font(.system(size: 15))
+                    .foregroundStyle(palette.muted)
+                    .lineLimit(content.isEmpty ? nil : 3)
+                    .lineSpacing(6)
+                    .padding(.top, 15)
+            }
+
+            if let author = article.entry.author, !author.isEmpty {
+                authorLine(author)
+                    .padding(.top, 20)
+            }
+
+            ReaderHeroImage(article: article)
+
+            if !content.isEmpty {
+                ReaderArticleBody(content: content, color: palette.ink)
+                    .padding(.top, 27)
+            }
+
+            if let link = websiteURL(for: article) {
+                Button {
+                    openURL(link)
+                } label: {
+                    Label("元の記事を読む", systemImage: "arrow.up.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(palette.accent)
+                .padding(.top, 27)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+    }
+
+    private func sourceLine(_ article: Article) -> some View {
+        HStack(spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: subscription?.symbol ?? "dot.radiowaves.up.forward")
+                    .font(.system(size: 10, weight: .semibold))
+                    .accessibilityHidden(true)
+
+                Text(subscription?.title ?? "フィード")
+                    .lineLimit(1)
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .foregroundStyle(palette.accent)
+            .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 5))
+
+            Circle()
+                .fill(palette.muted.opacity(0.7))
+                .frame(width: 3, height: 3)
+                .accessibilityHidden(true)
+
+            Text((article.entry.publishedAt ?? article.receivedAt).formatted(
+                .dateTime.year().month().day().locale(Locale(identifier: "ja_JP"))
+            ))
+            .font(.system(size: 11))
+            .foregroundStyle(palette.muted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func authorLine(_ author: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "person.fill")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(palette.accent)
+                .frame(width: 24, height: 24)
+                .background(palette.accentSoft, in: Circle())
+                .accessibilityHidden(true)
+
+            Text(author)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.ink)
+        }
+    }
+
+    private var emptyReader: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "book.pages")
+                .font(.system(size: 25, weight: .light))
+                .foregroundStyle(palette.accent)
+                .frame(width: 62, height: 62)
+                .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 19))
+                .accessibilityHidden(true)
+
+            Text("記事を選択")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(palette.ink)
+
+            Text("一覧から記事を選ぶと、ここで読めます。")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.muted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func websiteURL(for article: Article) -> URL? {
+        guard let link = article.entry.link,
+              link.host != nil,
+              let scheme = link.scheme?.lowercased(),
+              ["https", "http"].contains(scheme) else { return nil }
+        return link
+    }
+
+    private var palette: FolioPalette {
+        FolioPalette(colorScheme)
+    }
+}
+
+private struct ReaderToolbarButton: View {
+    let symbol: String
+    let label: String
+    let color: Color
+    let identifier: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(color)
+                .frame(width: 30, height: 30)
+                .background(color.opacity(isHovering ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct ReaderArticleBody: View {
+    let content: String
+    let color: Color
+
+    var body: some View {
+        let paragraphs = content.components(separatedBy: "\n\n")
+
+        LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(paragraphs.indices, id: \.self) { index in
+                Text(paragraphs[index])
+                    .font(.system(size: 14))
+                    .foregroundStyle(color)
+                    .lineSpacing(7)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct ReaderHeroImage: View {
+    let article: Article
+
+    var body: some View {
+        if let file = article.localImage,
+           let location = Bundle.module.url(forResource: file, withExtension: nil),
+           let image = NSImage(contentsOf: location) {
+            framedImage(Image(nsImage: image))
+                .accessibilityLabel("記事のカバー画像")
+        } else if let url = article.entry.imageURL, url.host != nil, url.scheme?.lowercased() == "https" {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    framedImage(image)
+                        .accessibilityLabel("記事のカバー画像")
+                }
+            }
+        }
+    }
+
+    private func framedImage(_ image: Image) -> some View {
+        Color.clear
+            .aspectRatio(2.16, contentMode: .fit)
+            .overlay {
+                GeometryReader { proxy in
+                    image.resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.top, 25)
+    }
+}
