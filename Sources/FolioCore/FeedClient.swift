@@ -362,7 +362,7 @@ private final class XMLTree: NSObject, XMLParserDelegate {
     }
 }
 
-private enum WebMarkup {
+enum WebMarkup {
     private static let feedTypes: Set<String> = ["application/rss+xml", "application/atom+xml", "application/rdf+xml"]
 
     static func isWebURL(_ url: URL) -> Bool {
@@ -381,22 +381,37 @@ private enum WebMarkup {
     }
 
     static func feedLinks(in html: String, baseURL: URL) -> [URL] {
+        var seen = Set<URL>()
+        return headLinks(in: html, baseURL: baseURL).compactMap { link in
+            let mediaType = link.type?.lowercased().split(separator: ";").first?.trimmingCharacters(in: .whitespaces)
+            guard link.relations.contains("alternate"), let mediaType, feedTypes.contains(mediaType),
+                  seen.insert(link.url).inserted else { return nil }
+            return link.url
+        }
+    }
+
+    static func iconLinks(in html: String, baseURL: URL) -> [URL] {
+        let links = headLinks(in: html, baseURL: baseURL)
+        let icons = links.filter { $0.relations.contains("icon") }
+        let touchIcons = links.filter {
+            $0.relations.contains("apple-touch-icon") || $0.relations.contains("apple-touch-icon-precomposed")
+        }
+        return (icons + touchIcons).map(\.url)
+    }
+
+    private static func headLinks(in html: String, baseURL: URL)
+        -> [(url: URL, relations: [Substring], type: String?)] {
         let html = html.replacing(/(?is)<!--.*?-->|<(script|style)\b[^>]*>.*?<\/\1\s*>/, with: "")
         let headEnd = html.firstMatch(of: /(?i)<\/head\s*>|<body\b/)?.range.lowerBound ?? html.endIndex
         let tags = html[..<headEnd].matches(of: /(?i)<(?:base|link)\b(?:[^'"<>]|"[^"]*"|'[^']*')*>/).map(\.output)
         let override = tags.filter { $0.lowercased().hasPrefix("<base") }
             .lazy.compactMap { resolve(tagAttributes($0)["href"], relativeTo: baseURL) }.first
-        var seen = Set<URL>()
         return tags.compactMap { tag in
             guard tag.lowercased().hasPrefix("<link") else { return nil }
             let attributes = tagAttributes(tag)
-            let rel = attributes["rel"]?.lowercased().split(whereSeparator: \.isWhitespace)
-            let mediaType = attributes["type"]?.lowercased().split(separator: ";").first?.trimmingCharacters(in: .whitespaces)
-            guard rel?.contains("alternate") == true, let mediaType, feedTypes.contains(mediaType),
-                  let url = resolve(attributes["href"], relativeTo: override ?? baseURL), seen.insert(url).inserted else {
-                return nil
-            }
-            return url
+            guard let url = resolve(attributes["href"], relativeTo: override ?? baseURL) else { return nil }
+            let relations = attributes["rel"]?.lowercased().split(whereSeparator: \.isWhitespace) ?? []
+            return (url, relations, attributes["type"])
         }
     }
 

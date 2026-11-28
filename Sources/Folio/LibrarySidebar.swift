@@ -52,7 +52,7 @@ struct LibrarySidebar: View {
             .padding(.bottom, 24)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     sectionTitle("ライブラリ")
                     libraryRow("すべての記事", icon: "square.stack", destination: .all)
                     libraryRow("未読", icon: "circle", destination: .unread, count: library.unreadCount(in: .all))
@@ -145,7 +145,7 @@ struct LibrarySidebar: View {
         let count = library.unreadCount(in: .subscription(source.id))
         return sidebarButton(destination: .subscription(source.id)) {
             HStack(spacing: 8) {
-                FeedMark(subscription: source, size: 19)
+                SubscriptionIcon(subscription: source)
                 Text(source.title)
                     .font(.system(size: 11, weight: scope == .subscription(source.id) ? .semibold : .medium))
                     .lineLimit(1)
@@ -237,6 +237,36 @@ struct LibrarySidebar: View {
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
+    }
+}
+
+struct SubscriptionIcon: View {
+    let subscription: Subscription
+    var client: FaviconClient = .shared
+    @State private var loaded: (page: URL, image: CGImage)?
+    private let size: CGFloat = 19
+
+    var body: some View {
+        let page = FaviconClient.page(for: subscription)
+        Group {
+            if let loaded, loaded.page == page {
+                Image(decorative: loaded.image, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size - 3, height: size - 3)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                    .frame(width: size, height: size)
+            } else {
+                FeedMark(subscription: subscription, size: size)
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: page) {
+            guard let page else { return }
+            let icon = await client.icon(for: page)
+            guard !Task.isCancelled else { return }
+            loaded = icon.map { (page, $0) }
+        }
     }
 }
 
