@@ -9,6 +9,7 @@ struct FolioApp: App {
 
     @State private var navigation = ReaderNavigation()
     @State private var shortcuts = ReaderShortcuts()
+    @AppStorage("ReaderShowsSidebar") private var showsSidebar = true
     @State private var library = ReaderLibrary(
         fileURL: FolioApp.libraryDirectory.appending(path: "Library.json"),
         initial: DemoLibrary.make(),
@@ -22,7 +23,7 @@ struct FolioApp: App {
 
     var body: some Scene {
         Window("Folio", id: "library") {
-            ReaderWindow(library: library, navigation: navigation, shortcuts: shortcuts)
+            ReaderWindow(library: library, navigation: navigation, shortcuts: shortcuts, showsSidebar: $showsSidebar)
                 .frame(minWidth: 930, minHeight: 610)
         }
         .windowStyle(.hiddenTitleBar)
@@ -42,6 +43,16 @@ struct FolioApp: App {
                     .disabled(library.isRefreshing || !library.snapshot.subscriptions.contains { $0.url != nil })
                 Button("記事を検索") { navigation.searchRequest += 1 }
                     .keyboardShortcut("f")
+                Divider()
+                Button("移動…") { navigation.dialog = .directory(.jump) }
+                Button("購読一覧…") { navigation.dialog = .directory(.index) }
+                Button("購読を管理…") { navigation.dialog = .directory(.organize) }
+            }
+            CommandGroup(after: .sidebar) {
+                Button(showsSidebar ? "サイドバーを隠す" : "サイドバーを表示") { showsSidebar.toggle() }
+            }
+            CommandGroup(after: .help) {
+                Button("キーボードショートカット") { navigation.dialog = .shortcutHelp }
             }
         }
         Settings {
@@ -63,11 +74,15 @@ final class ReaderNavigation {
 enum ReaderDialog: Identifiable {
     case add
     case category(Subscription)
+    case directory(FeedDirectoryMode)
+    case shortcutHelp
 
     var id: String {
         switch self {
         case .add: "add"
         case .category(let source): source.id.uuidString
+        case .directory(let mode): mode.rawValue
+        case .shortcutHelp: "shortcutHelp"
         }
     }
 }

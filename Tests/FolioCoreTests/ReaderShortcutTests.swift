@@ -18,6 +18,64 @@ struct ReaderShortcutTests {
         #expect(shortcuts.action(forKey: "ｊ") == nil)
     }
 
+    @Test func resolvesFeedlyChordsAndSequences() throws {
+        let (defaults, name) = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let shortcuts = ReaderShortcuts(defaults: defaults)
+        let bindings: [String: ReaderShortcut] = [
+            "cmd+k": .goTo, "g t": .goToday, "g a": .goAll, "g l": .goSaved,
+            "g i": .goIndex, "g o": .organizeFeeds, "g p": .openSettings,
+            "shift+j": .nextFeed, "shift+k": .previousFeed, "[": .toggleSidebar,
+            "n": .selectNextArticle, "p": .selectPreviousArticle, "shift+a": .markAllRead,
+            "o": .toggleArticle, "x": .markReadAndHide, "?": .showHelp
+        ]
+        for (key, action) in bindings {
+            #expect(shortcuts.action(forKey: key) == action)
+        }
+
+        var sequence = ReaderShortcutSequence()
+        func press(_ key: String, at time: TimeInterval) -> ReaderShortcutSequence.Resolution {
+            sequence.resolve(key, at: time, shortcuts: shortcuts)
+        }
+        #expect(press("G", at: 1) == .waiting)
+        #expect(press("O", at: 1.1) == .action(.organizeFeeds))
+        #expect(press("g", at: 2) == .waiting)
+        #expect(press("o", at: 4) == .action(.toggleArticle))
+        #expect(press("g", at: 5) == .waiting)
+        #expect(press("j", at: 5.1) == .action(.nextArticle))
+        #expect(press("g", at: 6) == .waiting)
+        sequence.reset()
+        #expect(press("a", at: 6.1) == .unhandled)
+    }
+
+    @Test func keepsLegacyOverridesThatOccupyNewDefaults() throws {
+        let (defaults, name) = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(["nextArticle": "g", "toggleRead": "n", "toggleSaved": ""],
+                     forKey: "ReaderShortcutOverrides")
+        let shortcuts = ReaderShortcuts(defaults: defaults)
+
+        var sequence = ReaderShortcutSequence()
+        let resolved = sequence.resolve("g", at: 1, shortcuts: shortcuts)
+        #expect(resolved == .action(.nextArticle))
+        #expect(shortcuts.key(for: .goAll) == nil)
+        #expect(shortcuts.key(for: .goSaved) == nil)
+        #expect(shortcuts.action(forKey: "n") == .toggleRead)
+        #expect(shortcuts.key(for: .selectNextArticle) == nil)
+        #expect(shortcuts.key(for: .toggleSaved) == nil)
+
+        try shortcuts.assign("j", to: .nextArticle)
+        try shortcuts.assign("m", to: .toggleRead)
+        #expect(shortcuts.action(forKey: "g a") == .goAll)
+        #expect(shortcuts.action(forKey: "n") == .selectNextArticle)
+        #expect(throws: ReaderShortcutError.self) {
+            try shortcuts.assign("g", to: .nextArticle)
+        }
+        try shortcuts.assign("Shift+U", to: .goAll)
+        #expect(ReaderShortcuts(defaults: defaults).action(forKey: "shift+u") == .goAll)
+        #expect(shortcuts.action(forKey: "g a") == nil)
+    }
+
     @Test func savesAssignmentsAndDisabledKeysAndCanRestoreDefaults() throws {
         let (defaults, name) = try isolatedDefaults()
         defer { defaults.removePersistentDomain(forName: name) }

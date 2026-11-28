@@ -4,6 +4,24 @@ import Testing
 
 @MainActor
 struct LibrarySidebarTests {
+    @Test func movingThroughFoldersAndFeedsIsStableAfterReadStatusChanges() {
+        let readFeed = Subscription(title: "Read feed", url: nil, category: "Blog")
+        let unreadFeed = Subscription(title: "Unread feed", url: nil, category: "Blog")
+        let uncategorized = Subscription(title: "Uncategorized", url: nil)
+        let unread = Article(subscriptionID: unreadFeed.id, entry: .init(id: "unread", title: "Unread"))
+        let feeds = SidebarFeeds(snapshot: .init(subscriptions: [readFeed, unreadFeed, uncategorized], articles: [unread]))
+
+        let destinations = feeds.destinations(categories: ["Blog"])
+        #expect(destinations == [.category("Blog"), .subscription(readFeed.id),
+                                 .subscription(unreadFeed.id), .subscription(uncategorized.id)])
+        let allRead = SidebarFeeds(snapshot: .init(subscriptions: [readFeed, unreadFeed, uncategorized]))
+        #expect(allRead.destinations(categories: ["Blog"]) == destinations)
+        #expect(feeds.adjacentScope(.next, from: .all, categories: ["Blog"]) == .category("Blog"))
+        #expect(feeds.adjacentScope(.next, from: .subscription(readFeed.id), categories: ["Blog"]) == .subscription(unreadFeed.id))
+        #expect(feeds.adjacentScope(.previous, from: .subscription(readFeed.id), categories: ["Blog"]) == .category("Blog"))
+        #expect(feeds.adjacentScope(.next, from: .subscription(uncategorized.id), categories: ["Blog"]) == nil)
+    }
+
     @Test func savedCountIncludesReadAndUnreadArticlesAndFollowsBookmarkChanges() {
         let firstFeed = Subscription(title: "First feed", url: nil, category: "Blog")
         let secondFeed = Subscription(title: "Second feed", url: nil)

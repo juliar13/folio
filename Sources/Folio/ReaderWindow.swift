@@ -17,27 +17,32 @@ struct ReaderWindow: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    @Environment(\.openSettings) private var openSettings
     @FocusState private var searchFocused: Bool
     let library: ReaderLibrary
     @Bindable var navigation: ReaderNavigation
     let shortcuts: ReaderShortcuts
+    @Binding var showsSidebar: Bool
     @State private var scope: ReaderScope = .all
     @State private var query = ""
     @State private var sortOrder: ReaderArticleOrder = .newest
-    @State private var selectedID: String?
+    @State private var selection: ReaderArticleSelection
+    @State private var collapsedCategories: Set<String> = []
+    @State private var categoriesShowingFeedsWithoutUnread: Set<String> = []
     @State private var removal: Removal?
     @State private var opmlMessage: (title: String, detail: String)?
 
-    init(library: ReaderLibrary, navigation: ReaderNavigation, shortcuts: ReaderShortcuts) {
+    init(library: ReaderLibrary, navigation: ReaderNavigation, shortcuts: ReaderShortcuts, showsSidebar: Binding<Bool>) {
         self.library = library
         self.navigation = navigation
         self.shortcuts = shortcuts
+        _showsSidebar = showsSidebar
         // The bundled preview starts open without marking any real article as read.
         let hasSubscriptions = library.snapshot.subscriptions.contains { $0.url != nil }
         let sample = hasSubscriptions ? nil : library.snapshot.articles.first {
             !$0.isRead && $0.localImage == "forest-valley.jpg"
         }
-        _selectedID = State(initialValue: sample?.id)
+        _selection = State(initialValue: .init(openID: sample?.id))
     }
 
     private var sourceByID: [UUID: Subscription] {
@@ -45,12 +50,26 @@ struct ReaderWindow: View {
     }
 
     private var selectedArticle: Article? {
-        library.snapshot.articles.first { $0.id == selectedID }
+        selection.article(in: library)
+    }
+
+    private var listedArticles: [Article] {
+        library.articles(in: scope, search: query, order: sortOrder)
+    }
+
+    private var canMarkListRead: Bool {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && listedArticles.contains { !$0.isRead }
+    }
+
+    private var acceptsShortcuts: Bool {
+        !searchFocused && navigation.dialog == nil && removal == nil && opmlMessage == nil
+            && !navigation.isImportingOPML && !navigation.isExportingOPML
     }
 
     private var scopeTitle: String {
         switch scope {
         case .all: "すべての記事"
+        case .today: "今日の記事"
         case .unread: "未読"
         case .saved: "保存済み"
         case .subscription(let id): sourceByID[id]?.title ?? "フィード"
@@ -64,19 +83,23 @@ struct ReaderWindow: View {
             let sidebarWidth = min(234, max(194, geometry.size.width * 0.175))
             let listWidth = min(390, max(292, geometry.size.width * 0.28))
             HStack(spacing: 0) {
-                LibrarySidebar(
-                    library: library, scope: scope, select: selectScope,
-                    add: { navigation.dialog = .add },
-                    refresh: { Task { await library.refresh() } },
-                    editCategory: { navigation.dialog = .category($0) },
-                    removeFeed: { removal = .feed($0) },
-                    removeSamples: { removal = .samples }
-                )
-                .frame(width: sidebarWidth)
-                paneDivider(palette)
+                if showsSidebar {
+                    LibrarySidebar(
+                        library: library, scope: scope, select: selectScope,
+                        add: { navigation.dialog = .add },
+                        refresh: { _ = refreshFeeds() },
+                        editCategory: { navigation.dialog = .category($0) },
+                        removeFeed: { removal = .feed($0) },
+                        removeSamples: { removal = .samples },
+                        collapsedCategories: $collapsedCategories,
+                        categoriesShowingFeedsWithoutUnread: $categoriesShowingFeedsWithoutUnread
+                    )
+                    .frame(width: sidebarWidth)
+                    paneDivider(palette)
+                }
                 ArticleListPane(
-                    title: scopeTitle, scope: scope, articles: library.articles(in: scope, search: query, order: sortOrder),
-                    sources: sourceByID, selectedID: selectedID, searchRequest: navigation.searchRequest,
+                    title: scopeTitle, scope: scope, articles: listedArticles,
+                    sources: sourceByID, selectedID: selection.id, searchRequest: navigation.searchRequest,
                     query: $query, sortOrder: $sortOrder, searchFocused: $searchFocused,
                     select: open, toggleRead: toggleRead, toggleSaved: { library.toggleSaved($0.id) },
                     markAllRead: { library.markAllRead(in: scope) },
@@ -85,19 +108,23 @@ struct ReaderWindow: View {
                 )
                 .frame(width: listWidth)
                 paneDivider(palette)
+                let readerArticle = selection.openID == nil ? nil : selectedArticle
                 ArticleReaderView(
-                    article: selectedArticle,
-                    subscription: selectedArticle.flatMap { sourceByID[$0.subscriptionID] },
+                    article: readerArticle,
+                    subscription: readerArticle.flatMap { sourceByID[$0.subscriptionID] },
                     summaries: library.articleSummaries,
-                    onToggleRead: { if let selectedArticle { toggleRead(selectedArticle) } },
-                    onToggleSaved: { if let selectedArticle { library.toggleSaved(selectedArticle.id) } }
+                    onToggleRead: { if let readerArticle { toggleRead(readerArticle) } },
+                    onToggleSaved: { if let readerArticle { library.toggleSaved(readerArticle.id) } }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.paper)
             }
         }
         .background(palette.paper)
-        .background { ReaderShortcutMonitor(handle: handleShortcut).accessibilityHidden(true) }
+        .background {
+            ReaderShortcutMonitor(shortcuts: shortcuts, isEnabled: acceptsShortcuts, handle: handleShortcut)
+                .accessibilityHidden(true)
+        }
         .task {
             library.startArticleSummaries()
             await refreshWhileOpen()
@@ -122,14 +149,17 @@ struct ReaderWindow: View {
             switch dialog {
             case .add:
                 AddSubscriptionSheet(library: library) { subscription in
-                    query = ""
-                    selectScope(.subscription(subscription.id))
+                    navigate(to: .subscription(subscription.id))
                 }
             case .category(let subscription):
                 CategorySheet(subscription: subscription, categories: library.categories) { category in
-                    library.setCategory(category, for: subscription.id)
-                    if case .category = scope { selectScope(.subscription(subscription.id)) }
+                    setCategory(category, for: subscription)
                 }
+            case .directory(let mode):
+                FeedDirectoryView(mode: mode, library: library, select: navigate(to:),
+                                  editCategory: setCategory(_:for:), removeFeed: { remove(.feed($0)) })
+            case .shortcutHelp:
+                ShortcutHelpView(shortcuts: shortcuts)
             }
         }
         .alert(removal?.title ?? "購読を解除", isPresented: Binding(
@@ -170,46 +200,80 @@ struct ReaderWindow: View {
         searchFocused = false
         guard scope != destination else { return }
         scope = destination
-        if !library.articles(in: destination, search: query).contains(where: { $0.id == selectedID }) {
-            selectedID = nil
+        if !listedArticles.contains(where: { $0.id == selection.id }) {
+            selection = .init()
         }
+    }
+
+    private func navigate(to destination: ReaderScope) {
+        query = ""
+        if case .subscription(let id) = destination, let source = sourceByID[id] {
+            collapsedCategories.remove(source.category)
+            if library.unreadCount(in: destination) == 0 {
+                categoriesShowingFeedsWithoutUnread.insert(source.category)
+            }
+        }
+        selectScope(destination)
     }
 
     private func open(_ article: Article) {
         searchFocused = false
-        selectedID = article.id
-        library.markRead(article.id)
+        selection.select(article, opening: true, in: library)
     }
 
-    private func handleShortcut(_ key: String) -> Bool {
-        guard !searchFocused, navigation.dialog == nil, removal == nil, opmlMessage == nil,
-              !navigation.isImportingOPML, !navigation.isExportingOPML,
-              let action = shortcuts.action(forKey: key) else { return false }
-
+    private func handleShortcut(_ action: ReaderShortcut) -> Bool {
+        guard acceptsShortcuts else { return false }
         switch action {
-        case .nextArticle, .previousArticle:
-            let direction: ReaderArticleDirection = action == .nextArticle ? .next : .previous
-            guard let article = library.adjacentArticle(direction, from: selectedArticle, in: scope,
-                                                        search: query, order: sortOrder) else { return false }
-            open(article)
+        case .goTo: navigation.dialog = .directory(.jump)
+        case .goToday: navigate(to: .today)
+        case .goAll: navigate(to: .all)
+        case .goSaved: navigate(to: .saved)
+        case .goIndex: navigation.dialog = .directory(.index)
+        case .organizeFeeds: navigation.dialog = .directory(.organize)
+        case .openSettings: openSettings()
+        case .nextFeed, .previousFeed:
+            let direction: ReaderArticleDirection = action == .nextFeed ? .next : .previous
+            let feeds = SidebarFeeds(snapshot: library.snapshot)
+            guard let destination = feeds.adjacentScope(direction, from: scope, categories: library.categories) else { return false }
+            navigate(to: destination)
+        case .refresh: return refreshFeeds()
+        case .toggleSidebar: showsSidebar.toggle()
+        case .nextArticle, .previousArticle, .selectNextArticle, .selectPreviousArticle:
+            let direction: ReaderArticleDirection = action == .nextArticle || action == .selectNextArticle ? .next : .previous
+            let opening = action == .nextArticle || action == .previousArticle
+            return selection.move(direction, opening: opening, in: scope, search: query, order: sortOrder, library: library)
+        case .markAllRead:
+            guard canMarkListRead else { return false }
+            library.markAllRead(in: scope)
+        case .toggleArticle: return selection.toggleOpen(in: library)
         case .openOriginal:
             guard let url = selectedArticle?.websiteURL else { return false }
             openURL(url)
         case .toggleRead:
             guard let selectedArticle else { return false }
             toggleRead(selectedArticle)
+        case .markReadAndHide: return selection.hide(in: scope, library: library)
         case .toggleSaved:
             guard let selectedArticle else { return false }
             library.toggleSaved(selectedArticle.id)
-        case .refresh:
-            guard !library.isRefreshing, library.snapshot.subscriptions.contains(where: { $0.url != nil }) else { return false }
-            Task { await library.refresh() }
+        case .showHelp: navigation.dialog = .shortcutHelp
         }
         return true
     }
 
     private func toggleRead(_ article: Article) {
         library.markRead(article.id, read: !article.isRead)
+    }
+
+    private func refreshFeeds() -> Bool {
+        guard !library.isRefreshing, library.snapshot.subscriptions.contains(where: { $0.url != nil }) else { return false }
+        Task { await library.refresh() }
+        return true
+    }
+
+    private func setCategory(_ category: String, for subscription: Subscription) {
+        library.setCategory(category, for: subscription.id)
+        if case .category = scope { navigate(to: .subscription(subscription.id)) }
     }
 
     private func refreshWhileOpen() async {
@@ -239,6 +303,6 @@ struct ReaderWindow: View {
         case .category(let name) where !library.categories.contains(name): selectScope(.all)
         default: break
         }
-        if selectedArticle == nil { selectedID = nil }
+        if selectedArticle == nil { selection = .init() }
     }
 }

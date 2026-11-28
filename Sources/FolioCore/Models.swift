@@ -107,7 +107,7 @@ public struct LibrarySnapshot: Codable, Equatable, Sendable {
 }
 
 public enum ReaderScope: Hashable, Sendable {
-    case all, unread, saved
+    case all, today, unread, saved
     case subscription(UUID)
     case category(String)
 }

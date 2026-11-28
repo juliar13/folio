@@ -14,7 +14,7 @@ struct ShortcutSettingsView: View {
                 } header: {
                     Text("キーボードショートカット")
                 } footer: {
-                    Text("キーをクリックすると、半角英字または数字1文字に変更できます。")
+                    Text("キーをクリックして割り当てを変更できます。連続キーは順番に押します。")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -26,7 +26,7 @@ struct ShortcutSettingsView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 20)
         }
-        .frame(width: 460, height: 360)
+        .frame(width: 480, height: 520)
     }
 }
 
@@ -36,7 +36,7 @@ private struct ShortcutSettingRow: View {
     @State private var isEditing = false
 
     var body: some View {
-        let key = shortcuts.key(for: action)?.uppercased()
+        let key = shortcuts.key(for: action).map(shortcutLabel)
         LabeledContent(action.title) {
             Button {
                 isEditing = true
@@ -69,7 +69,7 @@ private struct ShortcutKeyEditor: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(action.title).font(.headline)
 
-            TextField("新しいキー", text: $draft, prompt: Text("半角英字または数字1文字"))
+            TextField("新しいキー", text: $draft, prompt: Text("U、Shift+J、G A など"))
                 .textFieldStyle(.roundedBorder)
                 .focused($isKeyFocused)
                 .onChange(of: draft) { _, _ in message = nil }
@@ -110,7 +110,7 @@ private struct ShortcutKeyEditor: View {
             try shortcuts.assign(key, to: action)
             dismiss()
         } catch ReaderShortcutError.invalidKey {
-            message = "半角英字または数字を1文字入力してください。"
+            message = "半角英数字、[、?、Shift+英字、⌘K、またはスペースで区切った半角英数字2文字を入力してください。"
         } catch ReaderShortcutError.conflict(let other) {
             message = "「\(other.title)」に割り当て済みのキーです。"
         } catch {
@@ -122,14 +122,69 @@ private struct ShortcutKeyEditor: View {
 private extension ReaderShortcut {
     var title: String {
         switch self {
+        case .goTo: "フィードやフォルダに移動"
+        case .goToday: "今日の記事に移動"
+        case .goAll: "すべての記事に移動"
+        case .goSaved: "保存済みに移動"
+        case .goIndex: "購読一覧を開く"
+        case .organizeFeeds: "購読を管理する"
+        case .openSettings: "設定を開く"
+        case .nextFeed: "次のフィードやフォルダへ"
+        case .previousFeed: "前のフィードやフォルダへ"
+        case .refresh: "フィードを更新する"
+        case .toggleSidebar: "サイドバーの表示を切り替える"
         case .nextArticle: "次の記事を開く"
         case .previousArticle: "前の記事を開く"
+        case .selectNextArticle: "次の記事を選ぶ"
+        case .selectPreviousArticle: "前の記事を選ぶ"
+        case .markAllRead: "この一覧をすべて既読にする"
+        case .toggleArticle: "選んだ記事を開く・閉じる"
         case .openOriginal: "元の記事をブラウザで開く"
         case .toggleRead: "既読・未読を切り替える"
+        case .markReadAndHide: "既読にして一覧から隠す"
         case .toggleSaved: "あとで読むへの保存・解除"
-        case .refresh: "フィードを更新する"
+        case .showHelp: "キーボードショートカットを表示"
         }
     }
+}
+
+struct ShortcutHelpView: View {
+    @Environment(\.dismiss) private var dismiss
+    let shortcuts: ReaderShortcuts
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("キーボードショートカット").font(.title2)
+                .accessibilityAddTraits(.isHeader)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(ReaderShortcut.allCases) { action in
+                        LabeledContent(action.title) {
+                            Text(shortcuts.key(for: action).map(shortcutLabel) ?? "無効")
+                                .font(.system(.body, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 7)
+                        Divider()
+                    }
+                }
+                .padding(.trailing, 8)
+            }
+            HStack {
+                Spacer()
+                Button("閉じる") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 450, height: 500)
+    }
+}
+
+private func shortcutLabel(_ key: String) -> String {
+    if key == "cmd+k" { return "⌘K" }
+    if key.hasPrefix("shift+") { return "Shift+" + key.dropFirst(6).uppercased() }
+    return key.uppercased().replacingOccurrences(of: " ", with: " → ")
 }
 
 #Preview {

@@ -33,6 +33,24 @@ struct SidebarFeeds {
         }
         return Group(unread: unread, revealed: revealed, countWithoutUnread: subscriptions.count - unread.count)
     }
+
+    func destinations(categories: [String]) -> [ReaderScope] {
+        var scopes: [ReaderScope] = []
+        for category in categories + [""] {
+            if !category.isEmpty { scopes.append(.category(category)) }
+            scopes += subscriptionsByCategory[category, default: []].map { .subscription($0.id) }
+        }
+        return scopes
+    }
+
+    func adjacentScope(_ direction: ReaderArticleDirection, from scope: ReaderScope, categories: [String]) -> ReaderScope? {
+        let scopes = destinations(categories: categories)
+        guard let index = scopes.firstIndex(of: scope) else {
+            return direction == .next ? scopes.first : scopes.last
+        }
+        let neighbor = direction == .next ? index + 1 : index - 1
+        return scopes.indices.contains(neighbor) ? scopes[neighbor] : nil
+    }
 }
 
 struct LibrarySidebar: View {
@@ -45,8 +63,8 @@ struct LibrarySidebar: View {
     let editCategory: (Subscription) -> Void
     let removeFeed: (Subscription) -> Void
     let removeSamples: () -> Void
-    @State private var collapsedCategories: Set<String> = []
-    @State private var categoriesShowingFeedsWithoutUnread: Set<String> = []
+    @Binding var collapsedCategories: Set<String>
+    @Binding var categoriesShowingFeedsWithoutUnread: Set<String>
 
     private var palette: FolioPalette { FolioPalette(colorScheme) }
     private var sources: [Subscription] { library.snapshot.subscriptions }
@@ -91,6 +109,7 @@ struct LibrarySidebar: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     sectionTitle("ライブラリ")
                     libraryRow("すべての記事", icon: "square.stack", destination: .all)
+                    libraryRow("今日の記事", icon: "calendar", destination: .today)
                     libraryRow("未読", icon: "circle", destination: .unread, count: feeds.unreadCounts.values.reduce(0, +))
                     libraryRow("保存済み", icon: "bookmark", destination: .saved, count: feeds.savedCount)
 

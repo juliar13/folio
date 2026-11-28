@@ -39,6 +39,7 @@ public final class ReaderLibrary {
     private var canWrite = true
     private var pendingURLs: Set<URL> = []
     private var readSinceRefresh: Set<String> = []
+    private var hiddenSavedIDs: Set<String> = []
 
     public init(fileURL: URL? = nil, initial: LibrarySnapshot = .init(), client: any FeedLoading,
                 articleSummaries: ArticleSummaryStore? = nil) {
@@ -101,6 +102,7 @@ public final class ReaderLibrary {
         defer {
             if !Task.isCancelled {
                 readSinceRefresh.removeAll()
+                hiddenSavedIDs.removeAll()
                 startArticleSummaries()
             }
         }
@@ -191,14 +193,14 @@ public final class ReaderLibrary {
     }
 
     public func articles(in scope: ReaderScope, search: String = "", order: ReaderArticleOrder = .newest) -> [Article] {
-        let subscriptionIDs = subscriptionIDs(in: scope)
+        let matchesScope = articleFilter(for: scope)
         let terms = search.split(whereSeparator: \.isWhitespace)
         let titles = Dictionary(snapshot.subscriptions.map { ($0.id, $0.title) },
                                 uniquingKeysWith: { first, _ in first })
         return snapshot.articles
             .filter { article in
-                (scope == .saved || !article.isRead || readSinceRefresh.contains(article.id))
-                    && contains(article, in: scope, subscriptionIDs: subscriptionIDs)
+                (scope == .saved ? !hiddenSavedIDs.contains(article.id) : !article.isRead || readSinceRefresh.contains(article.id))
+                    && matchesScope(article)
                     && Self.matches(article, terms: terms, sourceTitle: titles[article.subscriptionID])
             }
             .sorted { Self.precedes($0, $1, in: order) }
@@ -219,27 +221,40 @@ public final class ReaderLibrary {
     }
 
     public func unreadCount(in scope: ReaderScope) -> Int {
-        let subscriptionIDs = subscriptionIDs(in: scope)
-        return snapshot.articles.count {
-            !$0.isRead && contains($0, in: scope, subscriptionIDs: subscriptionIDs)
-        }
+        let matchesScope = articleFilter(for: scope)
+        return snapshot.articles.count { !$0.isRead && matchesScope($0) }
     }
 
     public func markRead(_ articleID: String, read: Bool = true) {
-        let changed = updateArticle(articleID) { $0.isRead = read }
-        if changed && read { readSinceRefresh.insert(articleID) }
+        guard updateArticle(articleID, change: { $0.isRead = read }) else { return }
+        if read {
+            readSinceRefresh.insert(articleID)
+        } else {
+            hiddenSavedIDs.remove(articleID)
+        }
+    }
+
+    @discardableResult
+    public func markReadAndHide(_ articleID: String, in scope: ReaderScope) -> Bool {
+        guard let article = snapshot.articles.first(where: { $0.id == articleID }),
+              article.isRead || updateArticle(articleID, change: { $0.isRead = true }) else { return false }
+        readSinceRefresh.remove(articleID)
+        if scope == .saved { hiddenSavedIDs.insert(articleID) }
+        return true
     }
 
     public func toggleSaved(_ articleID: String) {
-        updateArticle(articleID) { $0.isSaved.toggle() }
+        if updateArticle(articleID, change: { $0.isSaved.toggle() }) {
+            hiddenSavedIDs.remove(articleID)
+        }
     }
 
     public func markAllRead(in scope: ReaderScope) {
-        let subscriptionIDs = subscriptionIDs(in: scope)
+        let matchesScope = articleFilter(for: scope)
         var updated = snapshot
         var newlyRead: Set<String> = []
         for index in snapshot.articles.indices where !snapshot.articles[index].isRead {
-            if contains(snapshot.articles[index], in: scope, subscriptionIDs: subscriptionIDs) {
+            if matchesScope(snapshot.articles[index]) {
                 updated.articles[index].isRead = true
                 newlyRead.insert(snapshot.articles[index].id)
             }
@@ -287,17 +302,20 @@ public final class ReaderLibrary {
         snapshot.subscriptions.contains { $0.url.flatMap(Self.normalized) == url }
     }
 
-    private func subscriptionIDs(in scope: ReaderScope) -> Set<UUID> {
-        guard case .category(let category) = scope else { return [] }
-        return Set(snapshot.subscriptions.lazy.filter { $0.category == category }.map(\.id))
-    }
-
-    private func contains(_ article: Article, in scope: ReaderScope, subscriptionIDs: Set<UUID>) -> Bool {
+    private func articleFilter(for scope: ReaderScope) -> (Article) -> Bool {
         switch scope {
-        case .all, .unread: true
-        case .saved: article.isSaved
-        case .subscription(let id): article.subscriptionID == id
-        case .category: subscriptionIDs.contains(article.subscriptionID)
+        case .all, .unread: return { _ in true }
+        case .today:
+            guard let today = Calendar.autoupdatingCurrent.dateInterval(of: .day, for: .now) else { return { _ in false } }
+            return { article in
+                let date = article.entry.publishedAt ?? article.receivedAt
+                return today.start <= date && date < today.end
+            }
+        case .saved: return { $0.isSaved }
+        case .subscription(let id): return { $0.subscriptionID == id }
+        case .category(let category):
+            let ids = Set(snapshot.subscriptions.lazy.filter { $0.category == category }.map(\.id))
+            return { ids.contains($0.subscriptionID) }
         }
     }
 
