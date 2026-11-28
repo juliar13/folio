@@ -22,16 +22,29 @@ struct FeedDirectoryView: View {
         var subscription: Subscription?
     }
 
+    private enum Editor: Identifiable {
+        case subscription(Subscription)
+        case folder(FolderNameAction)
+
+        var id: String {
+            switch self {
+            case .subscription(let source): source.id.uuidString
+            case .folder(let action): action.id
+            }
+        }
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var highlighted: ReaderScope?
-    @State private var editing: Subscription?
-    @State private var removing: Subscription?
+    @State private var editor: Editor?
+    @State private var removal: LibraryRemoval?
     let mode: FeedDirectoryMode
     let library: ReaderLibrary
     let select: (ReaderScope) -> Void
-    let editCategory: (String, Subscription) -> Void
-    let removeFeed: (Subscription) -> Void
+    let editCategory: (String, Subscription) throws -> Void
+    let renameFolder: (String, String) -> Void
+    let remove: (LibraryRemoval) -> Void
 
     private var destinations: [Destination] {
         let snapshot = library.snapshot
@@ -62,8 +75,16 @@ struct FeedDirectoryView: View {
         let results = destinations
         let selected = results.first { $0.id == highlighted } ?? results.first
         VStack(alignment: .leading, spacing: 12) {
-            Text(mode.title).font(.title2)
-                .accessibilityAddTraits(.isHeader)
+            HStack {
+                Text(mode.title).font(.title2)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if mode == .organize {
+                    Button { editor = .folder(.create) } label: {
+                        Label("フォルダを追加", systemImage: "folder.badge.plus")
+                    }
+                }
+            }
             FeedDirectorySearchField(query: $query, move: { move($0, in: results) }) {
                 if let selected { open(selected.id) }
             }
@@ -89,7 +110,11 @@ struct FeedDirectoryView: View {
                 }
             }
 
-            HStack {
+            HStack(spacing: 12) {
+                if mode == .organize, let error = library.persistenceError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("閉じる") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -97,19 +122,18 @@ struct FeedDirectoryView: View {
         }
         .padding(20)
         .frame(width: 500, height: 440)
-        .sheet(item: $editing) { source in
-            CategorySheet(subscription: source, categories: library.categories) { category in
-                editCategory(category, source)
+        .sheet(item: $editor) { item in
+            switch item {
+            case .subscription(let source):
+                SubscriptionFolderSheet(subscription: source, library: library, onSave: editCategory)
+            case .folder(let action):
+                FolderNameSheet(action: action, library: library) { folder, name in
+                    if highlighted == .category(folder) { highlighted = .category(name) }
+                    renameFolder(folder, name)
+                }
             }
         }
-        .alert("購読を解除しますか？", isPresented: Binding(
-            get: { removing != nil }, set: { if !$0 { removing = nil } }
-        ), presenting: removing) { source in
-            Button("購読を解除", role: .destructive) { removeFeed(source) }
-            Button("キャンセル", role: .cancel) { }
-        } message: { source in
-            Text("「\(source.title)」の記事と、その既読・保存状態も削除されます。")
-        }
+        .libraryRemovalAlert($removal, perform: remove)
     }
 
     private func row(_ result: Destination, selected: Bool) -> some View {
@@ -138,17 +162,31 @@ struct FeedDirectoryView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
 
-            if mode == .organize, let source = result.subscription {
-                Button { editing = source } label: { Image(systemName: "folder") }
-                    .help("カテゴリを編集")
-                    .accessibilityLabel("\(source.title)のカテゴリを編集")
-                Button { removing = source } label: { Image(systemName: "minus.circle") }
-                    .help("購読を解除")
-                    .accessibilityLabel("\(source.title)の購読を解除")
+            if mode == .organize {
+                rowActions(for: result)
                     .padding(.trailing, 8)
             }
         }
         .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder
+    private func rowActions(for result: Destination) -> some View {
+        if let source = result.subscription {
+            Button { editor = .subscription(source) } label: { Image(systemName: "folder") }
+                .help("フィードを移動")
+                .accessibilityLabel("\(source.title)を移動")
+            Button { removal = .feed(source) } label: { Image(systemName: "minus.circle") }
+                .help("購読を解除")
+                .accessibilityLabel("\(source.title)の購読を解除")
+        } else if case .category(let name) = result.id {
+            Button { editor = .folder(.rename(name)) } label: { Image(systemName: "pencil") }
+                .help("フォルダ名を変更")
+                .accessibilityLabel("\(name)のフォルダ名を変更")
+            Button { removal = .folder(name) } label: { Image(systemName: "trash") }
+                .help("フォルダを削除")
+                .accessibilityLabel("\(name)フォルダを削除")
+        }
     }
 
     private func move(_ offset: Int, in results: [Destination]) -> Bool {

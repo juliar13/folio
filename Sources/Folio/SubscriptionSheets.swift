@@ -1,6 +1,76 @@
 import FolioCore
 import SwiftUI
 
+enum FolderNameAction: Identifiable {
+    case create
+    case rename(String)
+
+    var id: String {
+        switch self {
+        case .create: "folder.create"
+        case .rename(let name): "folder.rename.\(name)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .create: "フォルダを追加"
+        case .rename: "フォルダ名を変更"
+        }
+    }
+
+    var initialName: String {
+        switch self {
+        case .create: ""
+        case .rename(let name): name
+        }
+    }
+}
+
+enum LibraryRemoval {
+    case feed(Subscription)
+    case folder(String)
+    case samples
+
+    var title: String {
+        switch self {
+        case .feed(let source): "「\(source.title)」の購読を解除しますか？"
+        case .folder(let name): "フォルダ「\(name)」を削除しますか？"
+        case .samples: "サンプルフィードを削除しますか？"
+        }
+    }
+
+    var confirmation: String {
+        switch self {
+        case .feed: "購読を解除"
+        case .folder: "フォルダを削除"
+        case .samples: "削除"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .folder: "配下のフィードはフォルダなしに移動し、記事と既読・保存状態は保持されます。"
+        case .feed: "このフィードの記事と、その既読・保存状態も削除されます。"
+        case .samples: "サンプルフィードの記事と、その既読・保存状態も削除されます。"
+        }
+    }
+}
+
+extension View {
+    func libraryRemovalAlert(_ removal: Binding<LibraryRemoval?>,
+                             perform: @escaping (LibraryRemoval) -> Void) -> some View {
+        alert(removal.wrappedValue?.title ?? "削除", isPresented: Binding(
+            get: { removal.wrappedValue != nil }, set: { if !$0 { removal.wrappedValue = nil } }
+        ), presenting: removal.wrappedValue) { item in
+            Button(item.confirmation, role: .destructive) { perform(item) }
+            Button("キャンセル", role: .cancel) { }
+        } message: { item in
+            Text(item.message)
+        }
+    }
+}
+
 struct AddSubscriptionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -33,12 +103,11 @@ struct AddSubscriptionSheet: View {
                     .onSubmit(add)
             }
 
-            CategoryInput(category: $category, categories: library.categories)
+            FolderInput(category: $category, categories: library.categories)
                 .disabled(isLoading)
 
             if let error {
-                Label(error, systemImage: "exclamationmark.circle")
-                    .font(.system(size: 12)).foregroundStyle(palette.feedColors(.rose).foreground)
+                SheetError(message: error)
                     .accessibilityIdentifier("feed-error")
             }
 
@@ -84,17 +153,18 @@ struct AddSubscriptionSheet: View {
     }
 }
 
-struct CategorySheet: View {
+struct SubscriptionFolderSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     let subscription: Subscription
-    let categories: [String]
-    let onSave: (String) -> Void
+    let library: ReaderLibrary
+    let onSave: (String, Subscription) throws -> Void
     @State private var category: String
+    @State private var error: String?
 
-    init(subscription: Subscription, categories: [String], onSave: @escaping (String) -> Void) {
+    init(subscription: Subscription, library: ReaderLibrary, onSave: @escaping (String, Subscription) throws -> Void) {
         self.subscription = subscription
-        self.categories = categories
+        self.library = library
         self.onSave = onSave
         _category = State(initialValue: subscription.category)
     }
@@ -102,17 +172,16 @@ struct CategorySheet: View {
     var body: some View {
         let palette = FolioPalette(colorScheme)
         VStack(alignment: .leading, spacing: 17) {
-            SheetHeading(title: "カテゴリを編集", icon: "folder", description: subscription.title)
-            CategoryInput(category: $category, categories: categories)
+            SheetHeading(title: "フィードを移動", icon: "folder", description: subscription.title)
+            FolderInput(category: $category, categories: library.categories)
+                .onChange(of: category) { _, _ in error = nil }
+            if let error { SheetError(message: error) }
             HStack {
                 Spacer()
                 Button("キャンセル") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存") {
-                    onSave(category)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .tint(palette.accent)
+                Button("保存", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .tint(palette.accent)
             }
             .controlSize(.large)
         }
@@ -120,9 +189,80 @@ struct CategorySheet: View {
         .frame(width: 412)
         .background(palette.paper)
     }
+
+    private func save() {
+        do {
+            try onSave(category, subscription)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 }
 
-private struct CategoryInput: View {
+struct FolderNameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var nameFocused: Bool
+    let action: FolderNameAction
+    let library: ReaderLibrary
+    let onRename: (String, String) -> Void
+    @State private var name: String
+    @State private var error: String?
+
+    init(action: FolderNameAction, library: ReaderLibrary, onRename: @escaping (String, String) -> Void) {
+        self.action = action
+        self.library = library
+        self.onRename = onRename
+        _name = State(initialValue: action.initialName)
+    }
+
+    var body: some View {
+        let palette = FolioPalette(colorScheme)
+        VStack(alignment: .leading, spacing: 17) {
+            SheetHeading(title: action.title, icon: "folder", description: nil)
+            TextField("フォルダ名", text: $name)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .modifier(SheetInputStyle(palette: palette, focused: nameFocused))
+                .focused($nameFocused)
+                .accessibilityIdentifier("folder-name")
+                .onChange(of: name) { _, _ in error = nil }
+            if let error { SheetError(message: error) }
+            HStack {
+                Spacer()
+                Button("キャンセル") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .tint(palette.accent)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("save-folder")
+            }
+            .controlSize(.large)
+        }
+        .padding(24)
+        .frame(width: 412)
+        .background(palette.paper)
+        .onAppear { nameFocused = true }
+    }
+
+    private func save() {
+        do {
+            switch action {
+            case .create:
+                try library.createFolder(name)
+            case .rename(let folder):
+                let renamed = try library.renameFolder(folder, to: name)
+                if renamed != folder { onRename(folder, renamed) }
+            }
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct FolderInput: View {
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
     @Binding var category: String
@@ -131,15 +271,15 @@ private struct CategoryInput: View {
     var body: some View {
         let palette = FolioPalette(colorScheme)
         VStack(alignment: .leading, spacing: 7) {
-            Text("カテゴリ（任意）")
+            Text("フォルダ（任意）")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.ink)
             HStack(spacing: 5) {
-                TextField("カテゴリ名", text: $category).textFieldStyle(.plain)
+                TextField("フォルダ名", text: $category).textFieldStyle(.plain)
                     .font(.system(size: 13)).focused($focused)
-                    .accessibilityLabel("カテゴリ名")
+                    .accessibilityLabel("フォルダ名")
                 if !categories.isEmpty {
                     Menu {
-                        Button("カテゴリなし") { category = "" }
+                        Button("フォルダなし") { category = "" }
                         Divider()
                         ForEach(categories, id: \.self) { name in
                             Button(name) { category = name }
@@ -149,7 +289,7 @@ private struct CategoryInput: View {
                             .foregroundStyle(palette.muted)
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("既存のカテゴリを選択")
+                    .accessibilityLabel("既存のフォルダを選択")
                 }
             }
             .modifier(SheetInputStyle(palette: palette, focused: focused))
@@ -157,11 +297,21 @@ private struct CategoryInput: View {
     }
 }
 
+private struct SheetError: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.circle")
+            .font(.system(size: 12)).foregroundStyle(FolioPalette(colorScheme).feedColors(.rose).foreground)
+    }
+}
+
 private struct SheetHeading: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
     let icon: String
-    let description: String
+    let description: String?
 
     var body: some View {
         let palette = FolioPalette(colorScheme)
@@ -175,7 +325,7 @@ private struct SheetHeading: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: 20, weight: .semibold)).foregroundStyle(palette.ink)
                     .accessibilityAddTraits(.isHeader)
-                Text(description).font(.system(size: 12)).foregroundStyle(palette.muted)
+                if let description { Text(description).font(.system(size: 12)).foregroundStyle(palette.muted) }
             }
         }
     }

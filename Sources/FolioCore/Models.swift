@@ -98,11 +98,22 @@ public struct LibrarySnapshot: Codable, Equatable, Sendable {
     public var subscriptions: [Subscription]
     public var articles: [Article]
     public var lastRefresh: Date?
+    public internal(set) var folders: Set<String>
 
-    public init(subscriptions: [Subscription] = [], articles: [Article] = [], lastRefresh: Date? = nil) {
+    public init(subscriptions: [Subscription] = [], articles: [Article] = [], lastRefresh: Date? = nil,
+                folders: Set<String> = []) {
         self.subscriptions = subscriptions
         self.articles = articles
         self.lastRefresh = lastRefresh
+        self.folders = folders.union(subscriptions.lazy.map(\.category)).subtracting([""])
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(subscriptions: try values.decode([Subscription].self, forKey: .subscriptions),
+                  articles: try values.decode([Article].self, forKey: .articles),
+                  lastRefresh: try values.decodeIfPresent(Date.self, forKey: .lastRefresh),
+                  folders: try values.decodeIfPresent(Set<String>.self, forKey: .folders) ?? [])
     }
 }
 

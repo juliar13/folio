@@ -9,6 +9,7 @@ struct LibrarySidebarTests {
     @Observable fileprivate final class SidebarSelection {
         var scope = ReaderScope.all
         var collapsedCategories: Set<String> = []
+        var requestedNewFolder = false
     }
 
     private struct InteractiveSidebar: View {
@@ -19,9 +20,27 @@ struct LibrarySidebarTests {
             LibrarySidebar(
                 library: library, scope: selection.scope, select: { selection.scope = $0 }, add: {}, refresh: {},
                 editCategory: { _ in }, removeFeed: { _ in }, removeSamples: {},
+                editFolder: { if case .create = $0 { selection.requestedNewFolder = true } }, deleteFolder: { _ in },
                 collapsedCategories: $selection.collapsedCategories, categoriesShowingFeedsWithoutUnread: .constant([])
             )
         }
+    }
+
+    @Test func emptyLibraryOffersFolderCreationAndShowsAnEmptyFolder() async throws {
+        let library = ReaderLibrary(client: FeedClient())
+        let selection = SidebarSelection()
+        let window = sidebarWindow(InteractiveSidebar(library: library, selection: selection))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        try await click(atX: 214, fromTop: 369, in: window)
+        #expect(selection.requestedNewFolder)
+
+        try library.createFolder("Blog")
+        await Task.yield()
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await clickFolder(atX: 63, in: window)
+        #expect(selection.scope == .category("Blog"))
     }
 
     @Test func clickingTheFolderNameSelectsTheFolderAndTogglesItOnEveryClick() async throws {
@@ -63,6 +82,7 @@ struct LibrarySidebarTests {
     private func folderCountImage(in library: ReaderLibrary, collapsed: Bool) throws -> Data {
         let sidebar = LibrarySidebar(library: library, scope: .all, select: { _ in }, add: {}, refresh: {},
                                      editCategory: { _ in }, removeFeed: { _ in }, removeSamples: {},
+                                     editFolder: { _ in }, deleteFolder: { _ in },
                                      collapsedCategories: .constant(collapsed ? ["Blog"] : []),
                                      categoriesShowingFeedsWithoutUnread: .constant([]))
         let window = sidebarWindow(sidebar)
@@ -89,8 +109,11 @@ struct LibrarySidebarTests {
     }
 
     private func clickFolder(atX x: CGFloat, in window: NSWindow) async throws {
+        try await click(atX: x, fromTop: 390, in: window)
+    }
+
+    private func click(atX x: CGFloat, fromTop: CGFloat, in window: NSWindow) async throws {
         let content = try #require(window.contentView)
-        let fromTop: CGFloat = 390
         let y = content.isFlipped ? fromTop : content.bounds.height - fromTop
         let location = content.convert(NSPoint(x: x, y: y), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {

@@ -3,18 +3,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ReaderWindow: View {
-    private enum Removal {
-        case feed(Subscription)
-        case samples
-
-        var title: String {
-            switch self {
-            case .feed(let source): "「\(source.title)」の購読を解除しますか？"
-            case .samples: "サンプルフィードを削除しますか？"
-            }
-        }
-    }
-
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.openSettings) private var openSettings
@@ -32,7 +20,7 @@ struct ReaderWindow: View {
     @State private var selection: ReaderArticleSelection
     @State private var collapsedCategories: Set<String> = []
     @State private var categoriesShowingFeedsWithoutUnread: Set<String> = []
-    @State private var removal: Removal?
+    @State private var removal: LibraryRemoval?
     @State private var opmlMessage: (title: String, detail: String)?
 
     init(library: ReaderLibrary, navigation: ReaderNavigation, shortcuts: ReaderShortcuts, showsSidebar: Binding<Bool>) {
@@ -120,24 +108,18 @@ struct ReaderWindow: View {
                     navigate(to: .subscription(subscription.id))
                 }
             case .category(let subscription):
-                CategorySheet(subscription: subscription, categories: library.categories) { category in
-                    setCategory(category, for: subscription)
-                }
+                SubscriptionFolderSheet(subscription: subscription, library: library, onSave: setCategory(_:for:))
+            case .folder(let action):
+                FolderNameSheet(action: action, library: library, onRename: renameFolderSelection(_:to:))
             case .directory(let mode):
                 FeedDirectoryView(mode: mode, library: library, select: navigate(to:),
-                                  editCategory: setCategory(_:for:), removeFeed: { remove(.feed($0)) })
+                                  editCategory: setCategory(_:for:), renameFolder: renameFolderSelection(_:to:),
+                                  remove: remove)
             case .shortcutHelp:
                 ShortcutHelpView(shortcuts: shortcuts)
             }
         }
-        .alert(removal?.title ?? "購読を解除", isPresented: Binding(
-            get: { removal != nil }, set: { if !$0 { removal = nil } }
-        ), presenting: removal) { item in
-            Button("削除", role: .destructive) { remove(item) }
-            Button("キャンセル", role: .cancel) { }
-        } message: { _ in
-            Text("このフィードの記事と、その既読・保存状態も削除されます。")
-        }
+        .libraryRemovalAlert($removal, perform: remove)
         .alert(opmlMessage?.title ?? "OPML", isPresented: Binding(
             get: { opmlMessage != nil }, set: { if !$0 { opmlMessage = nil } }
         ), presenting: opmlMessage) { _ in
@@ -164,6 +146,8 @@ struct ReaderWindow: View {
                         editCategory: { navigation.dialog = .category($0) },
                         removeFeed: { removal = .feed($0) },
                         removeSamples: { removal = .samples },
+                        editFolder: { navigation.dialog = .folder($0) },
+                        deleteFolder: { removal = .folder($0) },
                         collapsedCategories: $collapsedCategories,
                         categoriesShowingFeedsWithoutUnread: $categoriesShowingFeedsWithoutUnread
                     )
@@ -203,8 +187,11 @@ struct ReaderWindow: View {
             let url = try selection.get()
             let hasAccess = url.startAccessingSecurityScopedResource()
             defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+            let folderCount = library.snapshot.folders.count
             let result = try library.importOPML(Data(contentsOf: url))
-            opmlMessage = ("OPML の読み込み", "\(result.added) 件を登録しました。スキップ \(result.skipped) 件。")
+            let foldersAdded = library.snapshot.folders.count - folderCount
+            let folderMessage = foldersAdded > 0 ? "フォルダを \(foldersAdded) 件追加しました。" : ""
+            opmlMessage = ("OPML の読み込み", "フィードを \(result.added) 件登録しました。スキップ \(result.skipped) 件。\(folderMessage)")
             if result.added > 0 { Task { await library.refresh() } }
         } catch {
             opmlMessage = ("OPML の読み込み", error.localizedDescription)
@@ -314,9 +301,15 @@ struct ReaderWindow: View {
         return true
     }
 
-    private func setCategory(_ category: String, for subscription: Subscription) {
-        library.setCategory(category, for: subscription.id)
+    private func setCategory(_ category: String, for subscription: Subscription) throws {
+        try library.setCategory(category, for: subscription.id)
         if case .category = scope { navigate(to: .subscription(subscription.id)) }
+    }
+
+    private func renameFolderSelection(_ folder: String, to name: String) {
+        if collapsedCategories.remove(folder) != nil { collapsedCategories.insert(name) }
+        if categoriesShowingFeedsWithoutUnread.remove(folder) != nil { categoriesShowingFeedsWithoutUnread.insert(name) }
+        if scope == .category(folder) { selectScope(.category(name)) }
     }
 
     private func refreshWhileOpen() async {
@@ -334,10 +327,14 @@ struct ReaderWindow: View {
         }
     }
 
-    private func remove(_ removal: Removal) {
+    private func remove(_ removal: LibraryRemoval) {
         switch removal {
         case .feed(let source):
             library.unsubscribe(source.id)
+        case .folder(let name):
+            guard (try? library.deleteFolder(name)) != nil else { return }
+            collapsedCategories.remove(name)
+            categoriesShowingFeedsWithoutUnread.remove(name)
         case .samples:
             library.removeSampleSubscriptions()
         }

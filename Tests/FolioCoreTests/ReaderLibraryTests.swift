@@ -113,6 +113,23 @@ struct ReaderLibraryTests {
         #expect(library.snapshot.articles.filter(\.isRead).map(\.id) == [older.id, newer.id])
     }
 
+    @Test func anInProgressSubscriptionDoesNotRecreateADeletedFolder() async throws {
+        let url = try #require(URL(string: "https://example.org/feed"))
+        let client = PausingLoader()
+        let library = ReaderLibrary(client: client)
+        try library.createFolder("制作")
+
+        let add = Task { try await library.add(url.absoluteString, category: "制作") }
+        await client.waitUntilLoading()
+        try library.deleteFolder("制作")
+        await client.complete(FetchedFeed(url: url, document: FeedDocument(title: "Example", entries: [])))
+
+        await #expect(throws: LibraryError.folderNotFound) { try await add.value }
+        #expect(library.categories.isEmpty)
+        #expect(library.snapshot.subscriptions.isEmpty)
+        #expect(!library.isAdding)
+    }
+
     @Test func keepsLastSuccessfulRefreshDateWhenEveryFeedFails() async throws {
         let url = try #require(URL(string: "https://example.org/feed"))
         let lastSuccess = Date(timeIntervalSince1970: 100)
@@ -133,7 +150,7 @@ struct ReaderLibraryTests {
         #expect(library.articles(in: .all).isEmpty)
     }
 
-    @Test func filtersByScopeAndSearchAndMarksOnlyThatScopeRead() {
+    @Test func filtersByScopeAndSearchAndMarksOnlyThatScopeRead() throws {
         let writing = Subscription(title: "編集室", url: nil, category: "制作")
         let field = Subscription(title: "Field Notes", url: nil, category: "日々")
         let older = Article(subscriptionID: writing.id, entry: FeedEntry(
@@ -158,9 +175,10 @@ struct ReaderLibraryTests {
         #expect(library.unreadCount(in: .category("制作")) == 1)
 
         library.markAllRead(in: .category("制作"))
-        library.setCategory("  制作 ", for: field.id)
+        try library.setCategory("  制作 ", for: field.id)
         #expect(library.unreadCount(in: .all) == 1)
-        #expect(library.categories == ["制作"])
+        #expect(Set(library.categories) == ["制作", "日々"])
+        #expect(library.articles(in: .category("日々")).isEmpty)
         #expect(library.articles(in: .category("制作")).map(\.id) == [newest.id, older.id])
 
         library.unsubscribe(writing.id)
@@ -243,7 +261,7 @@ struct ReaderLibraryTests {
         let article = try #require(library.snapshot.articles.first)
         library.markRead(article.id)
         library.toggleSaved(article.id)
-        library.setCategory("制作", for: subscription.id)
+        try library.setCategory("制作", for: subscription.id)
 
         let relaunch = ReaderLibrary(
             fileURL: file,

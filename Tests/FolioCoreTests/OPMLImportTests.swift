@@ -38,6 +38,20 @@ struct OPMLImportTests {
         #expect(result.skipped == 0)
     }
 
+    @Test func roundTripsAnEmptyFolderAndKeepsARepeatedImportIdempotent() throws {
+        let original = ReaderLibrary(client: FeedClient())
+        try original.createFolder("あとで & 資料")
+
+        let restored = ReaderLibrary(client: FeedClient())
+        let data = original.exportOPML()
+        for _ in 0..<2 {
+            let result = try restored.importOPML(data)
+            #expect(result.added == 0 && result.skipped == 0)
+            #expect(restored.categories == ["あとで & 資料"])
+            #expect(restored.snapshot.subscriptions.isEmpty)
+        }
+    }
+
     @Test func preservesCategoriesSkipsDuplicatesAndPersists() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -50,9 +64,10 @@ struct OPMLImportTests {
           <outline text="blog">
             <outline title="A &amp; B" xmlUrl="https://example.com/rss" htmlUrl="https://example.com"/>
             <outline text="Duplicate" xmlUrl="https://EXAMPLE.ORG:443/#section"/>
-            <outline text="Empty"/>
             <outline text="Invalid" xmlUrl="file:///tmp/rss"/>
           </outline>
+          <outline text="Parent"><outline text="Empty"/></outline>
+          <outline text="Link" type="link" url="https://example.org/"/>
         </body></opml>
         """.utf8)
 
@@ -63,6 +78,7 @@ struct OPMLImportTests {
         #expect(repeatImport.added == 0)
         let stored = ReaderLibrary(fileURL: file, client: FeedClient()).snapshot
         #expect(stored.articles == [saved])
+        #expect(stored.folders == ["blog", "Empty"])
         #expect(stored.subscriptions.map(\.title) == ["Existing", "A & B"])
         #expect(stored.subscriptions.last?.category == "blog")
         #expect(stored.subscriptions.last?.websiteURL?.host == "example.com")

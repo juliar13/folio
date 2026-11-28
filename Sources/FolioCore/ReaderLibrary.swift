@@ -4,6 +4,9 @@ import Observation
 public enum LibraryError: LocalizedError, Equatable {
     case invalidURL
     case alreadySubscribed
+    case invalidFolderName
+    case folderAlreadyExists
+    case folderNotFound
     case invalidOPML
     case persistenceUnavailable
 
@@ -11,6 +14,9 @@ public enum LibraryError: LocalizedError, Equatable {
         switch self {
         case .invalidURL: "WebサイトまたはフィードのURLを入力してください。"
         case .alreadySubscribed: "このフィードはすでに購読しています。"
+        case .invalidFolderName: "フォルダ名を入力してください。"
+        case .folderAlreadyExists: "同じ名前のフォルダがすでにあります。"
+        case .folderNotFound: "指定されたフォルダが見つかりません。"
         case .invalidOPML: "OPML ファイルを読み込めませんでした。"
         case .persistenceUnavailable: "ライブラリに変更を保存できませんでした。"
         }
@@ -28,7 +34,7 @@ public final class ReaderLibrary {
     public var isAdding: Bool { !pendingURLs.isEmpty }
 
     public var categories: [String] {
-        Set(snapshot.subscriptions.map(\.category).filter { !$0.isEmpty }).sorted {
+        snapshot.folders.sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
         }
     }
@@ -74,21 +80,25 @@ public final class ReaderLibrary {
         }
         defer { pendingURLs.remove(url) }
 
+        let name = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        let selectedExistingFolder = snapshot.folders.contains(name)
         let feed = try await client.fetch(url)
         try Task.checkCancellation()
         guard let canonicalURL = Self.normalized(feed.url) else { throw LibraryError.invalidURL }
         guard !isSubscribed(to: canonicalURL) else { throw LibraryError.alreadySubscribed }
+        guard !selectedExistingFolder || snapshot.folders.contains(name) else { throw LibraryError.folderNotFound }
 
         let tints = FeedTint.allCases
         let subscription = Subscription(
             title: feed.document.title,
             url: canonicalURL,
             websiteURL: feed.document.websiteURL,
-            category: category.trimmingCharacters(in: .whitespacesAndNewlines),
+            category: name,
             tint: tints[snapshot.subscriptions.count % tints.count]
         )
         var updated = snapshot
         updated.subscriptions.append(subscription)
+        if !name.isEmpty { updated.folders.insert(name) }
         var articleIndices = [String: Int]()
         Self.merge(feed.document.entries, into: &updated.articles, for: subscription.id,
                    indices: &articleIndices, receivedAt: Date())
@@ -169,11 +179,12 @@ public final class ReaderLibrary {
 
     @discardableResult
     public func importOPML(_ data: Data) throws -> (added: Int, skipped: Int) {
-        let feeds = try OPMLParser.parse(data)
+        let outline = try OPMLParser.parse(data)
         var updated = snapshot
+        updated.folders.formUnion(outline.emptyFolders)
         var urls = Set(updated.subscriptions.compactMap { $0.url.flatMap(Self.normalized) })
         let tints = FeedTint.allCases
-        for feed in feeds {
+        for feed in outline.feeds {
             let address = feed.address.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let url = URL(string: address).flatMap(Self.normalized), urls.insert(url).inserted else { continue }
             let website = feed.website.flatMap { URL(string: $0) }.flatMap(Self.normalized)
@@ -182,14 +193,15 @@ public final class ReaderLibrary {
                 category: feed.category, tint: tints[updated.subscriptions.count % tints.count]
             )
             updated.subscriptions.append(subscription)
+            if !feed.category.isEmpty { updated.folders.insert(feed.category) }
         }
         let added = updated.subscriptions.count - snapshot.subscriptions.count
-        if added > 0 { try commit(updated) }
-        return (added, feeds.count - added)
+        if added > 0 || updated.folders != snapshot.folders { try commit(updated) }
+        return (added, outline.feeds.count - added)
     }
 
     public func exportOPML() -> Data {
-        OPMLWriter.encode(snapshot.subscriptions)
+        OPMLWriter.encode(snapshot.subscriptions, folders: categories)
     }
 
     public func articles(in scope: ReaderScope, search: String = "", order: ReaderArticleOrder = .newest) -> [Article] {
@@ -280,13 +292,51 @@ public final class ReaderLibrary {
         if (try? commit(updated)) != nil { startArticleSummaries() }
     }
 
-    public func setCategory(_ category: String, for id: UUID) {
+    public func setCategory(_ category: String, for id: UUID) throws {
         let name = category.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let index = snapshot.subscriptions.firstIndex(where: { $0.id == id }),
               snapshot.subscriptions[index].category != name else { return }
         var updated = snapshot
         updated.subscriptions[index].category = name
-        try? commit(updated)
+        if !name.isEmpty { updated.folders.insert(name) }
+        try commit(updated)
+    }
+
+    public func createFolder(_ input: String) throws {
+        let name = try validatedFolderName(input)
+        var updated = snapshot
+        updated.folders.insert(name)
+        try commit(updated)
+    }
+
+    @discardableResult
+    public func renameFolder(_ folder: String, to input: String) throws -> String {
+        guard snapshot.folders.contains(folder) else { throw LibraryError.folderNotFound }
+        let name = try validatedFolderName(input, replacing: folder)
+        if name != folder { try changeFolder(folder, to: name) }
+        return name
+    }
+
+    public func deleteFolder(_ folder: String) throws {
+        guard snapshot.folders.contains(folder) else { return }
+        try changeFolder(folder, to: "")
+    }
+
+    private func validatedFolderName(_ input: String, replacing folder: String? = nil) throws -> String {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw LibraryError.invalidFolderName }
+        guard name == folder || !snapshot.folders.contains(name) else { throw LibraryError.folderAlreadyExists }
+        return name
+    }
+
+    private func changeFolder(_ folder: String, to name: String) throws {
+        var updated = snapshot
+        updated.folders.remove(folder)
+        if !name.isEmpty { updated.folders.insert(name) }
+        for index in updated.subscriptions.indices where updated.subscriptions[index].category == folder {
+            updated.subscriptions[index].category = name
+        }
+        try commit(updated)
     }
 
     @discardableResult

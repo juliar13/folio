@@ -33,6 +33,7 @@ struct FolioApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("フィードを追加…") { navigation.dialog = .add }
                     .keyboardShortcut("n")
+                Button("フォルダを追加…") { navigation.dialog = .folder(.create) }
                 Button("OPML を読み込む…") { navigation.isImportingOPML = true }
                 Button("OPML に書き出す…") {
                     navigation.opmlExport = OPMLFile(data: library.exportOPML())
@@ -74,6 +75,7 @@ final class ReaderNavigation {
 enum ReaderDialog: Identifiable {
     case add
     case category(Subscription)
+    case folder(FolderNameAction)
     case directory(FeedDirectoryMode)
     case shortcutHelp
 
@@ -81,6 +83,7 @@ enum ReaderDialog: Identifiable {
         switch self {
         case .add: "add"
         case .category(let source): source.id.uuidString
+        case .folder(let action): action.id
         case .directory(let mode): mode.rawValue
         case .shortcutHelp: "shortcutHelp"
         }

@@ -8,18 +8,24 @@ final class OPMLParser: NSObject, XMLParserDelegate {
         let category: String
     }
 
+    private struct Outline {
+        let category: String
+        var emptyFolder: String?
+    }
+
     private var elements: [String] = []
-    private var categories: [String] = []
+    private var outlines: [Outline] = []
     private var foundBody = false
     private var feeds: [Feed] = []
+    private var emptyFolders: Set<String> = []
 
-    static func parse(_ data: Data) throws -> [Feed] {
+    static func parse(_ data: Data) throws -> (feeds: [Feed], emptyFolders: Set<String>) {
         let handler = OPMLParser()
         let parser = XMLParser(data: data)
         parser.delegate = handler
         parser.shouldResolveExternalEntities = false
         guard parser.parse(), handler.foundBody else { throw LibraryError.invalidOPML }
-        return handler.feeds
+        return (handler.feeds, handler.emptyFolders)
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
@@ -31,17 +37,20 @@ final class OPMLParser: NSObject, XMLParserDelegate {
         let attributes = Dictionary(attributeDict.map { ($0.key.lowercased(), $0.value) },
                                     uniquingKeysWith: { first, _ in first })
         let title = text(attributes["title"]) ?? text(attributes["text"])
-        let parent = categories.last ?? ""
+        let parent = outlines.last?.category ?? ""
+        if !outlines.isEmpty { outlines[outlines.count - 1].emptyFolder = nil }
         if let address = attributes["xmlurl"] {
             feeds.append(Feed(address: address, title: title, website: attributes["htmlurl"], category: parent))
-            categories.append(parent)
+            outlines.append(Outline(category: parent))
         } else {
-            categories.append(title ?? parent)
+            let type = attributes["type"]?.lowercased()
+            let isFolder = attributes["url"] == nil && (type == nil || type == "folder")
+            outlines.append(Outline(category: title ?? parent, emptyFolder: isFolder ? title : nil))
         }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
-        if isOutline { categories.removeLast() }
+        if isOutline, let folder = outlines.removeLast().emptyFolder { emptyFolders.insert(folder) }
         elements.removeLast()
     }
 

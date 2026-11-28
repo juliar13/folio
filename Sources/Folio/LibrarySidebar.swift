@@ -68,6 +68,8 @@ struct LibrarySidebar: View {
     let editCategory: (Subscription) -> Void
     let removeFeed: (Subscription) -> Void
     let removeSamples: () -> Void
+    let editFolder: (FolderNameAction) -> Void
+    let deleteFolder: (String) -> Void
     @Binding var collapsedCategories: Set<String>
     @Binding var categoriesShowingFeedsWithoutUnread: Set<String>
 
@@ -118,17 +120,28 @@ struct LibrarySidebar: View {
                     libraryRow("未読", icon: "circle", destination: .unread, count: feeds.unreadCounts.values.reduce(0, +))
                     libraryRow("保存済み", icon: "bookmark", destination: .saved, count: feeds.savedCount)
 
-                    if !sources.isEmpty {
+                    HStack(alignment: .top) {
                         sectionTitle("購読フィード")
-                            .padding(.top, 21)
-                        ForEach(library.categories, id: \.self) { category in
-                            categoryRow(category, unreadCount: feeds.unreadCount(in: category))
-                            if !collapsedCategories.contains(category) {
-                                feedRows(feeds, in: category)
-                            }
+                        Spacer(minLength: 0)
+                        Button { editFolder(.create) } label: {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.muted)
+                                .frame(width: 24, height: 18)
                         }
-                        feedRows(feeds, in: "")
+                        .buttonStyle(FolioHoverStyle(fill: .clear, hover: palette.selected))
+                        .accessibilityLabel("フォルダを追加")
+                        .accessibilityIdentifier("add-folder")
+                        .help("フォルダを追加")
                     }
+                    .padding(.top, 21)
+                    ForEach(library.categories, id: \.self) { category in
+                        categoryRow(category, unreadCount: feeds.unreadCount(in: category))
+                        if !collapsedCategories.contains(category) {
+                            feedRows(feeds, in: category)
+                        }
+                    }
+                    feedRows(feeds, in: "")
                 }
                 .padding(.horizontal, 11)
                 .padding(.bottom, 14)
@@ -194,6 +207,10 @@ struct LibrarySidebar: View {
                 .frame(height: 29)
             }
         }
+        .contextMenu {
+            Button("フォルダ名を変更…") { editFolder(.rename(category)) }
+            Button("フォルダを削除…", role: .destructive) { deleteFolder(category) }
+        }
     }
 
     private func toggleCategory(_ category: String) {
@@ -251,7 +268,7 @@ struct LibrarySidebar: View {
         }
         .help(source.title)
         .contextMenu {
-            Button("カテゴリを編集…") { editCategory(source) }
+            Button("フィードを移動…") { editCategory(source) }
             Button("購読を解除…", role: .destructive) { removeFeed(source) }
         }
     }

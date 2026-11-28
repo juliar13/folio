@@ -1,7 +1,7 @@
 import Foundation
 
 enum OPMLWriter {
-    static func encode(_ subscriptions: [Subscription]) -> Data {
+    static func encode(_ subscriptions: [Subscription], folders: [String]) -> Data {
         let root = XMLElement(name: "opml")
         root.setAttributesWith(["version": "2.0"])
         let head = XMLElement(name: "head")
@@ -10,7 +10,16 @@ enum OPMLWriter {
         let body = XMLElement(name: "body")
         root.addChild(body)
 
-        var folders: [String: XMLElement] = [:]
+        var nodes: [String: XMLElement] = [:]
+        func folder(named name: String) -> XMLElement {
+            if let node = nodes[name] { return node }
+            let node = XMLElement(name: "outline")
+            node.setAttributesWith(["text": name, "title": name])
+            body.addChild(node)
+            nodes[name] = node
+            return node
+        }
+
         for subscription in subscriptions {
             guard let url = subscription.url else { continue }
             let outline = XMLElement(name: "outline")
@@ -25,16 +34,11 @@ enum OPMLWriter {
 
             if subscription.category.isEmpty {
                 body.addChild(outline)
-            } else if let folder = folders[subscription.category] {
-                folder.addChild(outline)
             } else {
-                let folder = XMLElement(name: "outline")
-                folder.setAttributesWith(["text": subscription.category, "title": subscription.category])
-                folder.addChild(outline)
-                body.addChild(folder)
-                folders[subscription.category] = folder
+                folder(named: subscription.category).addChild(outline)
             }
         }
+        for name in folders { _ = folder(named: name) }
 
         let document = XMLDocument(rootElement: root)
         document.version = "1.0"
