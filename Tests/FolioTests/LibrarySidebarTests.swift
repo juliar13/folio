@@ -6,6 +6,46 @@ import Testing
 
 @MainActor
 struct LibrarySidebarTests {
+    @Observable fileprivate final class SidebarSelection {
+        var scope = ReaderScope.all
+        var collapsedCategories: Set<String> = []
+    }
+
+    private struct InteractiveSidebar: View {
+        let library: ReaderLibrary
+        @Bindable var selection: SidebarSelection
+
+        var body: some View {
+            LibrarySidebar(
+                library: library, scope: selection.scope, select: { selection.scope = $0 }, add: {}, refresh: {},
+                editCategory: { _ in }, removeFeed: { _ in }, removeSamples: {},
+                collapsedCategories: $selection.collapsedCategories, categoriesShowingFeedsWithoutUnread: .constant([])
+            )
+        }
+    }
+
+    @Test func clickingTheFolderNameSelectsTheFolderAndTogglesItOnEveryClick() async throws {
+        let source = Subscription(title: "Feed", url: nil, category: "Blog")
+        let library = ReaderLibrary(initial: .init(subscriptions: [source]), client: FeedClient())
+        let selection = SidebarSelection()
+        let window = sidebarWindow(InteractiveSidebar(library: library, selection: selection))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        try await clickFolder(atX: 63, in: window)
+        #expect(selection.scope == .category("Blog"))
+        #expect(selection.collapsedCategories == ["Blog"])
+
+        try await clickFolder(atX: 63, in: window)
+        #expect(selection.scope == .category("Blog"))
+        #expect(selection.collapsedCategories.isEmpty)
+
+        selection.scope = .all
+        try await clickFolder(atX: 20, in: window)
+        #expect(selection.scope == .all)
+        #expect(selection.collapsedCategories == ["Blog"])
+    }
+
     @Test func folderShowsTheSameUnreadCountWhenExpanded() throws {
         let source = Subscription(title: "Feed", url: nil, category: "Blog")
         let article = Article(subscriptionID: source.id, entry: .init(id: "unread", title: "Unread"))
@@ -25,22 +65,42 @@ struct LibrarySidebarTests {
                                      editCategory: { _ in }, removeFeed: { _ in }, removeSamples: {},
                                      collapsedCategories: .constant(collapsed ? ["Blog"] : []),
                                      categoriesShowingFeedsWithoutUnread: .constant([]))
-            .frame(width: 240, height: 600)
-            .environment(\.colorScheme, .light)
-        _ = NSApplication.shared
-        let bounds = NSRect(x: 0, y: 0, width: 240, height: 600)
-        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
-        let hosting = NSHostingView(rootView: sidebar)
-        window.contentView = hosting
-        hosting.layoutSubtreeIfNeeded()
+        let window = sidebarWindow(sidebar)
+        let hosting = try #require(window.contentView)
         let bitmap = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
         hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
 
         // The first folder's count sits at the trailing edge of its row in this fixture.
-        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        let scale = CGFloat(bitmap.pixelsWide) / hosting.bounds.width
         let countBounds = CGRect(x: 207 * scale, y: 370 * scale, width: 17 * scale, height: 24 * scale)
         let countImage = try #require(bitmap.cgImage?.cropping(to: countBounds))
         return try #require(NSBitmapImageRep(cgImage: countImage).tiffRepresentation)
+    }
+
+    private func sidebarWindow(_ sidebar: some View) -> NSWindow {
+        _ = NSApplication.shared
+        let bounds = NSRect(x: 0, y: 0, width: 240, height: 600)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let hosting = NSHostingView(rootView: sidebar.frame(width: bounds.width, height: bounds.height)
+            .environment(\.colorScheme, .light))
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    private func clickFolder(atX x: CGFloat, in window: NSWindow) async throws {
+        let content = try #require(window.contentView)
+        let fromTop: CGFloat = 390
+        let y = content.isFlipped ? fromTop : content.bounds.height - fromTop
+        let location = content.convert(NSPoint(x: x, y: y), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        content.layoutSubtreeIfNeeded()
     }
 
     @Test func movingThroughFoldersAndFeedsIsStableAfterReadStatusChanges() {

@@ -169,7 +169,7 @@ struct LibrarySidebar: View {
         let expanded = !collapsedCategories.contains(category)
         return HStack(spacing: 1) {
             Button {
-                if expanded { collapsedCategories.insert(category) } else { collapsedCategories.remove(category) }
+                toggleCategory(category)
             } label: {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 8, weight: .semibold))
@@ -179,7 +179,7 @@ struct LibrarySidebar: View {
             .buttonStyle(FolioHoverStyle(fill: .clear, hover: palette.selected))
             .accessibilityLabel(expanded ? "\(category)を折りたたむ" : "\(category)を展開")
 
-            sidebarButton(destination: .category(category)) {
+            sidebarButton(destination: .category(category), onSelect: { toggleCategory(category) }) {
                 HStack(spacing: 7) {
                     Image(systemName: "folder")
                         .font(.system(size: 11, weight: .medium))
@@ -193,6 +193,12 @@ struct LibrarySidebar: View {
                 .padding(.trailing, 3)
                 .frame(height: 29)
             }
+        }
+    }
+
+    private func toggleCategory(_ category: String) {
+        if collapsedCategories.remove(category) == nil {
+            collapsedCategories.insert(category)
         }
     }
 
@@ -250,9 +256,14 @@ struct LibrarySidebar: View {
         }
     }
 
-    private func sidebarButton<Content: View>(destination: ReaderScope, @ViewBuilder content: () -> Content) -> some View {
+    private func sidebarButton<Content: View>(
+        destination: ReaderScope, onSelect: (() -> Void)? = nil, @ViewBuilder content: () -> Content
+    ) -> some View {
         let active = scope == destination
-        return Button { select(destination) } label: {
+        return Button {
+            select(destination)
+            onSelect?()
+        } label: {
             content().foregroundStyle(active ? palette.accent : palette.ink)
         }
         .buttonStyle(FolioHoverStyle(fill: active ? palette.accentSoft : .clear, hover: palette.selected))
