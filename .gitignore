@@ -3,3 +3,5 @@
 .DS_Store
 dist/
 dist.noindex/
+web/node_modules/
+web/.folio-data/

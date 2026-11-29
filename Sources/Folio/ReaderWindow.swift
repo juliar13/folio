@@ -6,6 +6,7 @@ struct ReaderWindow: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var searchFocused: Bool
     let library: ReaderLibrary
     @Bindable var navigation: ReaderNavigation
@@ -57,7 +58,7 @@ struct ReaderWindow: View {
     }
 
     private var acceptsHistoryNavigation: Bool {
-        navigation.dialog == nil && removal == nil && opmlMessage == nil
+        library.canBrowse && navigation.dialog == nil && removal == nil && opmlMessage == nil
             && !navigation.isImportingOPML && !navigation.isExportingOPML
     }
 
@@ -74,7 +75,10 @@ struct ReaderWindow: View {
 
     var body: some View {
         let palette = FolioPalette(colorScheme)
-        panes(palette)
+        Group {
+            if library.canBrowse { panes(palette) }
+            else { sharedConnectionView }
+        }
         .background(palette.paper)
         .background {
             ReaderShortcutMonitor(shortcuts: shortcuts, isEnabled: acceptsShortcuts,
@@ -83,7 +87,23 @@ struct ReaderWindow: View {
         }
         .task {
             library.startArticleSummaries()
-            await refreshWhileOpen()
+            if library.sharedConnection == nil { await refreshWhileOpen() }
+            else { await pollSharedLibrary() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await library.syncSharedLibrary() } }
+        }
+        .onChange(of: library.snapshot.subscriptions.map(\.id)) { _, _ in keepScopeAvailable() }
+        .onChange(of: library.snapshot.folders) { _, _ in keepScopeAvailable() }
+        .onChange(of: library.canBrowse) { _, canBrowse in
+            guard !canBrowse else { return }
+            navigation.dialog = nil
+            navigation.isImportingOPML = false
+            navigation.isExportingOPML = false
+            navigation.opmlExport = nil
+            removal = nil
+            opmlMessage = nil
+            selection.clear()
         }
         .fileImporter(
             isPresented: $navigation.isImportingOPML,
@@ -126,6 +146,31 @@ struct ReaderWindow: View {
             Button("OK", role: .cancel) { }
         } message: { message in
             Text(message.detail)
+        }
+    }
+
+    @ViewBuilder
+    private var sharedConnectionView: some View {
+        if case .unavailable(let message) = library.sharedConnection {
+            ContentUnavailableView {
+                Label(message, systemImage: "externaldrive.badge.exclamationmark")
+            } description: {
+                Text("Mac のサーバーの起動と LAN の接続を確認してください。")
+            } actions: {
+                Button("再接続") { Task { await library.syncSharedLibrary() } }
+                Button("接続設定") { openSettings() }
+            }
+        } else {
+            ProgressView("共通サーバーに接続中…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func pollSharedLibrary() async {
+        while !Task.isCancelled {
+            await library.syncSharedLibrary()
+            do { try await Task.sleep(for: .seconds(5)) }
+            catch { return }
         }
     }
 
@@ -183,18 +228,20 @@ struct ReaderWindow: View {
     }
 
     private func importOPML(_ selection: Result<URL, any Error>) {
-        do {
-            let url = try selection.get()
-            let hasAccess = url.startAccessingSecurityScopedResource()
-            defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
-            let folderCount = library.snapshot.folders.count
-            let result = try library.importOPML(Data(contentsOf: url))
-            let foldersAdded = library.snapshot.folders.count - folderCount
-            let folderMessage = foldersAdded > 0 ? "フォルダを \(foldersAdded) 件追加しました。" : ""
-            opmlMessage = ("OPML の読み込み", "フィードを \(result.added) 件登録しました。スキップ \(result.skipped) 件。\(folderMessage)")
-            if result.added > 0 { Task { await library.refresh() } }
-        } catch {
-            opmlMessage = ("OPML の読み込み", error.localizedDescription)
+        Task {
+            do {
+                let url = try selection.get()
+                let hasAccess = url.startAccessingSecurityScopedResource()
+                defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+                let folderCount = library.snapshot.folders.count
+                let result = try await library.importOPMLIntoLibrary(Data(contentsOf: url))
+                let foldersAdded = library.snapshot.folders.count - folderCount
+                let folderMessage = foldersAdded > 0 ? "フォルダを \(foldersAdded) 件追加しました。" : ""
+                opmlMessage = ("OPML の読み込み", "フィードを \(result.added) 件登録しました。スキップ \(result.skipped) 件。\(folderMessage)")
+                if result.added > 0 { await library.refresh() }
+            } catch {
+                if library.canBrowse { opmlMessage = ("OPML の読み込み", error.localizedDescription) }
+            }
         }
     }
 
@@ -301,8 +348,8 @@ struct ReaderWindow: View {
         return true
     }
 
-    private func setCategory(_ category: String, for subscription: Subscription) throws {
-        try library.setCategory(category, for: subscription.id)
+    private func setCategory(_ category: String, for subscription: Subscription) async throws {
+        try await library.moveSubscription(subscription.id, to: category)
         if case .category = scope { navigate(to: .subscription(subscription.id)) }
     }
 
@@ -328,21 +375,35 @@ struct ReaderWindow: View {
     }
 
     private func remove(_ removal: LibraryRemoval) {
-        switch removal {
-        case .feed(let source):
-            library.unsubscribe(source.id)
-        case .folder(let name):
-            guard (try? library.deleteFolder(name)) != nil else { return }
-            collapsedCategories.remove(name)
-            categoriesShowingFeedsWithoutUnread.remove(name)
-        case .samples:
-            library.removeSampleSubscriptions()
+        Task { await removeFromLibrary(removal) }
+    }
+
+    private func removeFromLibrary(_ removal: LibraryRemoval) async {
+        do {
+            switch removal {
+            case .feed(let source):
+                try await library.unsubscribeFromLibrary(source.id)
+            case .folder(let name):
+                try await library.deleteFolderOnLibrary(name)
+                collapsedCategories.remove(name)
+                categoriesShowingFeedsWithoutUnread.remove(name)
+            case .samples:
+                library.removeSampleSubscriptions()
+            }
+        } catch {
+            if library.canBrowse { library.errorMessage = error.localizedDescription }
+            return
         }
+        keepScopeAvailable()
+        if selectedArticle == nil { selection.clear() }
+    }
+
+    private func keepScopeAvailable() {
+        guard library.canBrowse else { return }
         switch scope {
         case .subscription(let id) where sourceByID[id] == nil: selectScope(.all)
         case .category(let name) where !library.categories.contains(name): selectScope(.all)
         default: break
         }
-        if selectedArticle == nil { selection.clear() }
     }
 }

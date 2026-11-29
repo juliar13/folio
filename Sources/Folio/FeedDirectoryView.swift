@@ -42,7 +42,7 @@ struct FeedDirectoryView: View {
     let mode: FeedDirectoryMode
     let library: ReaderLibrary
     let select: (ReaderScope) -> Void
-    let editCategory: (String, Subscription) throws -> Void
+    let editCategory: (String, Subscription) async throws -> Void
     let renameFolder: (String, String) -> Void
     let remove: (LibraryRemoval) -> Void
 

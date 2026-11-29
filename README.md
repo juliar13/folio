@@ -1,6 +1,6 @@
 # Folio
 
-Folio は、購読先・記事一覧・本文を 1 つのウインドウで読める、日本語の macOS 向け RSS リーダーです。macOS 14 以降に対応しています。
+Folio は、購読先・記事一覧・本文を 1 つのウインドウで読める RSS リーダーです。macOS 14 以降のアプリと、自宅 LAN 内で使う Web 版があります。
 
 ## 使い方
 
@@ -18,6 +18,34 @@ Feedly などの購読リストは「ファイル」メニューの「OPML を�
 
 「ファイル」メニューの「OPML に書き出す…」で現在の購読リストを保存できます。OPML 2.0 ファイルにはフィード名、フィード URL、配信元サイト、空のフォルダを含むフォルダ構成が入ります。
 
+## 自宅 LAN の Web 版と既読同期
+
+Node.js 22.13 以降を用意し、共通サーバーを動かす Mac のプロジェクトルートで実行します。
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+npm --prefix web start
+```
+
+1. 同じ Mac のブラウザで `http://127.0.0.1:8787` を開きます。初回起動時に作成される `~/Library/Application Support/Folio/SharedServer/connection-key` の内容を「接続キー」として入力します。
+2. 以前のフォルダと購読を使う場合は、Mac 版の「ファイル」メニューから OPML を書き出し、Web 版の「購読を管理」で読み込みます。OPML の移行対象は購読とフォルダです。
+3. Mac 版の「設定…」→「共通サーバー」に同じアドレスと接続キーを入力します。同じタブの「接続状況」に「接続済み」と表示されたら、同じ記事を両方から開けます。既読・未読と保存状態が約 5 秒ごとに反映されます。
+
+スマホや別の PC から接続するときは、サーバーを動かす Mac のプライベート IPv4 アドレスと、自宅 LAN のサブネットを指定します。下記のアドレスは例です。起動中のサーバーがあれば Ctrl+C で終了してから実行します。
+
+```sh
+FOLIO_HOST=192.168.1.23 FOLIO_LAN_CIDR=192.168.1.0/24 npm --prefix web start
+```
+
+この例では、同じ LAN の端末のブラウザと Mac 版の接続設定で `http://192.168.1.23:8787` を使います。Mac のファイアウォールは Folio のポートへの接続元を自宅 LAN に限定し、ルーターのポート転送と公開トンネルを無効にします。macOS が「ローカルネットワーク」へのアクセスを尋ねた場合は、接続に必要な許可を与えます。
+
+LAN 内の TLS を使う場合は、端末で信頼済みの証明書と秘密鍵のパスを `FOLIO_TLS_CERT` と `FOLIO_TLS_KEY` で指定し、接続先を `https://` にします。HTTP での使用は信頼できる自宅 LAN を前提とします。
+
+共通サーバーの停止を検知すると、接続済みの Mac 版と Web 版は記事一覧と本文を接続エラーに切り替えます。再接続後は保存済みの状態から閲覧を再開します。サーバーと LAN が動いている間はインターネット回線を切っても取得済み記事を読めます。新着フィードはサーバーが 15 分間隔で配信元から取得します。
+
+記事と既読・保存状態のバックアップは、共通サーバーを終了してから `SharedServer` ディレクトリをコピーします。復元時もサーバー停止中にコピーを戻します。接続キーも含まれるため、コピーは本人だけが読める場所に保存してください。
+
 ## ビルドとテスト
 
 Xcode 16 以降、または Swift 6 のツールチェーンを使います。外部パッケージは不要です。
@@ -31,3 +59,15 @@ bash Tests/BuildAppTests.sh
 アプリを編集したら、`./Scripts/build-app.sh --install` を実行して `~/Applications/Folio.app` を更新します。Folio を開いている場合は終了してから起動し直すと、新しいビルドが開きます。
 
 配布用にビルドする場合は `./Scripts/build-app.sh` を実行します。ビルドした Mac の CPU に対応する `.app` が Spotlight の索引対象外の `dist.noindex/Folio.app` に生成されます。`./Scripts/build-app.sh debug` でデバッグ用のアプリも作れます。
+
+Web 版の検証は次のコマンドで実行します。ブラウザ検証では固定の RSS データとループバック専用のテストサーバーを使用します。
+
+```sh
+npm --prefix web run typecheck
+npm --prefix web test
+npm --prefix web run build
+npm --prefix web exec -- playwright install chromium webkit
+npm --prefix web run test:browser
+FOLIO_BROWSER=webkit npm --prefix web run test:browser
+npm --prefix web run test:swift-api
+```

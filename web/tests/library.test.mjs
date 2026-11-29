@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
+import { createLibrary } from '../src/server/library.mjs';
+import { decodeFeedDocument, parseFeed } from '../src/server/feeds.mjs';
+import { createHandler } from '../src/server/http.mjs';
+
+const address = 'https://example.org/rss';
+const feedXML = '<rss version="2.0"><channel><title>制作</title><link>https://example.org/</link><item><guid>a</guid><title>記事 A</title><description><![CDATA[<p>本文です</p>]]></description></item><item><guid>b</guid><title>記事 B</title></item></channel></rss>';
+const fetchFeed = async (url) => ({ url, ...parseFeed(feedXML, url) });
+const articleID = (article) => article.subscriptionID.toUpperCase() + '/' + article.entry.id;
+
+test('購読先のファビコンを認証済みの画面に返し、フィードごとにキャッシュする', async () => {
+  const library = createLibrary(':memory:', { fetchFeed });
+  try {
+    const { subscriptionID: id } = await library.execute({ operation: 'add', url: address });
+    const requests = [];
+    const handler = createHandler({
+      library, token: 'fixture-token', hosts: ['127.0.0.1:8787'], networks: ['127.0.0.1/32'],
+      loadIcon: async (url) => {
+        requests.push(url);
+        return { type: 'image/png', bytes: Buffer.from([137, 80, 78, 71]) };
+      }
+    });
+    const get = (authenticated, feed = id) => handler({
+      method: 'GET', path: '/api/feeds/' + feed + '/icon', address: '127.0.0.1',
+      headers: { host: '127.0.0.1:8787', authorization: authenticated ? 'Bearer fixture-token' : undefined }
+    });
+    assert.equal((await get(false)).status, 401);
+    assert.equal((await get(true, 'unknown')).status, 404);
+    const icon = await get(true);
+    assert.equal(icon.status, 200);
+    assert.equal(icon.headers['Content-Type'], 'image/png');
+    assert.deepEqual((await get(true)).body, icon.body);
+    assert.deepEqual(requests, ['https://example.org/']);
+  } finally {
+    library.close();
+  }
+});
+
+test('Mac と Web が同じ記事を読み、変更を反対側から取得できる', async () => {
+  const library = createLibrary(':memory:', { fetchFeed });
+  try {
+    await library.execute({ operation: 'add', url: address });
+    const [a, b] = library.state().snapshot.articles;
+    assert.equal(a.entry.content, '本文です');
+    const first = await library.execute({ operation: 'read', articleID: articleID(a), value: true, key: 'mac-1' });
+    assert.equal(library.state(first.revision).snapshot, undefined);
+    assert.equal(library.state().snapshot.articles[0].isRead, true);
+    await library.execute({ operation: 'read', articleID: articleID(b), value: true, key: 'web-1' });
+    await library.execute({ operation: 'read', articleID: articleID(a), value: false, key: 'web-2' });
+    await library.execute({ operation: 'read', articleID: articleID(a), value: true, key: 'mac-1' });
+    assert.deepEqual(library.state().snapshot.articles.map((article) => article.isRead), [false, true]);
+  } finally {
+    library.close();
+  }
+});
+
+test('再取得と再起動が、重複を作らず既読・保存を保持する', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'folio-test-'));
+  const path = join(directory, 'library.sqlite');
+  let library = createLibrary(path, { fetchFeed });
+  try {
+    await library.execute({ operation: 'add', url: address });
+    const a = library.state().snapshot.articles[0];
+    await library.execute({ operation: 'read', articleID: articleID(a), value: true });
+    await library.execute({ operation: 'save', articleID: articleID(a), value: true });
+    await library.execute({ operation: 'refresh' });
+    library.close();
+    const restored = join(directory, 'restored.sqlite');
+    copyFileSync(path, restored);
+    library = createLibrary(restored, { fetchFeed });
+    const state = library.state().snapshot;
+    assert.equal(state.articles.length, 2);
+    assert.equal(state.articles[0].isRead, true);
+    assert.equal(state.articles[0].isSaved, true);
+  } finally {
+    library.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Atom の名前空間、相対リンク、本文を扱う', () => {
+  const document = parseFeed('<a:feed xmlns:a="http://www.w3.org/2005/Atom" xml:base="/blog/">' +
+    '<a:title>Folio</a:title><a:entry><a:id>atom-a</a:id><a:title>Atom</a:title><a:link href="a"/>' +
+    '<a:content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>本文</p></div></a:content>' +
+    '</a:entry></a:feed>', 'https://example.org/feed.xml');
+  assert.equal(document.entries[0].link, 'https://example.org/blog/a');
+  assert.equal(document.entries[0].content, '本文');
+});
+
+test('圧縮されたフィードと UTF-16 のバイト列を解釈できる', () => {
+  assert.equal(decodeFeedDocument(gzipSync(feedXML), { 'content-encoding': 'gzip' }), feedXML);
+  const utf16 = Buffer.concat([Buffer.from([255, 254]), Buffer.from(feedXML, 'utf16le')]);
+  assert.equal(decodeFeedDocument(utf16, {}), feedXML);
+});
+
+test('OPML の往復、重複排除、空フォルダを扱う', async () => {
+  const library = createLibrary(':memory:', { fetchFeed });
+  const xml = '<opml><body><outline text="制作"><outline text="例" xmlUrl="' + address + '"/></outline><outline text="空"/></body></opml>';
+  try {
+    assert.equal((await library.execute({ operation: 'import', xml })).added, 1);
+    assert.equal((await library.execute({ operation: 'import', xml })).skipped, 1);
+    assert.match(library.exportOPML(), /text="空"/);
+    await library.execute({ operation: 'renameFolder', folder: '制作', name: '開発' });
+    assert.equal(library.state().snapshot.subscriptions[0].category, '開発');
+    await library.execute({ operation: 'deleteFolder', folder: '開発' });
+    assert.equal(library.state().snapshot.subscriptions[0].category, '');
+  } finally {
+    library.close();
+  }
+});
+
+test('許可した LAN からの認証済み要求だけがライブラリを取得できる', async () => {
+  const library = createLibrary(':memory:', { fetchFeed });
+  const handler = createHandler({
+    library, token: 'fixture-token', hosts: ['192.168.2.3:8787'], networks: ['192.168.2.0/24']
+  });
+  const request = (headers, address = '192.168.2.5') => handler({
+    method: 'GET', path: '/api/library', address, headers: { host: '192.168.2.3:8787', ...headers }
+  });
+  try {
+    assert.equal((await request({})).status, 401);
+    assert.equal((await request({ authorization: 'Bearer fixture-token' })).status, 200);
+    assert.equal((await request({ authorization: 'Bearer fixture-token' }, '10.0.0.4')).status, 403);
+    assert.equal((await request({ authorization: 'Bearer fixture-token', host: 'unknown.example' })).status, 403);
+    assert.equal((await request({ authorization: 'Bearer fixture-token' })).headers['Cache-Control'], 'no-store');
+  } finally {
+    library.close();
+  }
+});

@@ -23,6 +23,12 @@ public enum LibraryError: LocalizedError, Equatable {
     }
 }
 
+public enum SharedConnection: Equatable {
+    case connecting
+    case connected
+    case unavailable(String)
+}
+
 @MainActor
 @Observable
 public final class ReaderLibrary {
@@ -30,8 +36,10 @@ public final class ReaderLibrary {
     public private(set) var isRefreshing = false
     public private(set) var persistenceError: String?
     public var errorMessage: String?
+    public private(set) var sharedConnection: SharedConnection?
+    public var canBrowse: Bool { sharedConnection == nil || sharedConnection == .connected }
 
-    public var isAdding: Bool { !pendingURLs.isEmpty }
+    public var isAdding: Bool { !pendingURLs.isEmpty || isAddingToServer }
 
     public var categories: [String] {
         snapshot.folders.sorted {
@@ -41,16 +49,21 @@ public final class ReaderLibrary {
 
     private let fileURL: URL?
     private let client: any FeedLoading
+    private let shared: (any SharedLibraryTransport)?
     public let articleSummaries: ArticleSummaryStore?
     private var canWrite = true
     private var pendingURLs: Set<URL> = []
     private var readSinceRefresh: Set<String> = []
     private var hiddenSavedIDs: Set<String> = []
+    private var sharedRevision: Int?
+    private var sharedEpoch = 0
+    private var isAddingToServer = false
 
     public init(fileURL: URL? = nil, initial: LibrarySnapshot = .init(), client: any FeedLoading,
                 articleSummaries: ArticleSummaryStore? = nil) {
         self.fileURL = fileURL
         self.client = client
+        self.shared = nil
         self.articleSummaries = articleSummaries
         self.snapshot = initial
 
@@ -66,6 +79,77 @@ public final class ReaderLibrary {
         }
     }
 
+    public init(shared: any SharedLibraryTransport) {
+        self.shared = shared
+        self.fileURL = nil
+        self.client = FeedClient()
+        self.articleSummaries = nil
+        self.snapshot = .init()
+        self.sharedConnection = .connecting
+    }
+
+    public func syncSharedLibrary() async {
+        guard let shared else { return }
+        let epoch = sharedEpoch
+        do {
+            let response = try await shared.state(after: sharedRevision)
+            guard !Task.isCancelled else { return }
+            try applyShared(response, epoch: epoch)
+        } catch {
+            handleSharedFailure(error, epoch: epoch)
+        }
+    }
+
+    private func applyShared(_ response: SharedLibraryResponse, epoch: Int) throws {
+        guard epoch == sharedEpoch else { throw CancellationError() }
+        guard sharedRevision.map({ response.revision >= $0 }) ?? true else { return }
+        if let newSnapshot = response.snapshot {
+            if newSnapshot.lastRefresh != snapshot.lastRefresh {
+                readSinceRefresh.removeAll()
+                hiddenSavedIDs.removeAll()
+            }
+            snapshot = newSnapshot
+        }
+        sharedRevision = response.revision
+        sharedConnection = .connected
+    }
+
+    private func handleSharedFailure(_ error: any Error, epoch: Int) {
+        guard epoch == sharedEpoch, !(error is CancellationError), !Task.isCancelled else { return }
+        if case SharedLibraryError.rejected(let message) = error {
+            errorMessage = message
+            return
+        }
+        sharedEpoch += 1
+        sharedRevision = nil
+        snapshot = .init()
+        readSinceRefresh.removeAll()
+        hiddenSavedIDs.removeAll()
+        let description = (error as? SharedLibraryError)?.errorDescription ?? SharedLibraryError.unavailable.errorDescription!
+        sharedConnection = .unavailable(description)
+    }
+
+    @discardableResult
+    private func sendShared(_ command: SharedLibraryCommand) async throws -> SharedLibraryResponse {
+        guard let shared, canBrowse else { throw SharedLibraryError.unavailable }
+        let epoch = sharedEpoch
+        do {
+            let response = try await shared.execute(command)
+            try Task.checkCancellation()
+            try applyShared(response, epoch: epoch)
+            return response
+        } catch {
+            handleSharedFailure(error, epoch: epoch)
+            throw error
+        }
+    }
+
+    public func setSharedRead(_ articleID: String, read: Bool) async throws {
+        try await sendShared(.init(operation: "read", articleID: articleID, value: read, key: UUID().uuidString))
+        if read { readSinceRefresh.insert(articleID) }
+        else { hiddenSavedIDs.remove(articleID) }
+    }
+
     public func startArticleSummaries() {
         guard canWrite, let articleSummaries else { return }
         articleSummaries.schedule(snapshot.articles, subscriptions: Set(snapshot.subscriptions.map(\.id)))
@@ -73,6 +157,16 @@ public final class ReaderLibrary {
 
     @discardableResult
     public func add(_ input: String, category: String = "") async throws -> Subscription {
+        if shared != nil {
+            guard !isAddingToServer else { throw LibraryError.alreadySubscribed }
+            isAddingToServer = true
+            defer { isAddingToServer = false }
+            let result = try await sendShared(.init(operation: "add", url: input, folder: category))
+            guard let subscription = snapshot.subscriptions.first(where: { $0.id == result.subscriptionID }) else {
+                throw SharedLibraryError.rejected("購読先を取得できませんでした。")
+            }
+            return subscription
+        }
         guard canWrite else { throw LibraryError.persistenceUnavailable }
         guard let url = Self.address(from: input) else { throw LibraryError.invalidURL }
         guard !isSubscribed(to: url), pendingURLs.insert(url).inserted else {
@@ -109,6 +203,17 @@ public final class ReaderLibrary {
 
     public func refresh() async {
         guard !isRefreshing, canWrite else { return }
+        if shared != nil {
+            isRefreshing = true
+            errorMessage = nil
+            defer { isRefreshing = false }
+            if let result = try? await sendShared(.init(operation: "refresh")) {
+                readSinceRefresh.removeAll()
+                hiddenSavedIDs.removeAll()
+                errorMessage = result.warning
+            }
+            return
+        }
         defer {
             if !Task.isCancelled {
                 readSinceRefresh.removeAll()
@@ -204,6 +309,16 @@ public final class ReaderLibrary {
         OPMLWriter.encode(snapshot.subscriptions, folders: categories)
     }
 
+    @discardableResult
+    public func importOPMLIntoLibrary(_ data: Data) async throws -> (added: Int, skipped: Int) {
+        guard shared != nil else { return try importOPML(data) }
+        guard let xml = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
+            throw LibraryError.invalidOPML
+        }
+        let result = try await sendShared(.init(operation: "import", xml: xml))
+        return (result.added ?? 0, result.skipped ?? 0)
+    }
+
     public func articles(in scope: ReaderScope, search: String = "", order: ReaderArticleOrder = .newest) -> [Article] {
         let matchesScope = articleFilter(for: scope)
         let terms = search.split(whereSeparator: \.isWhitespace)
@@ -238,6 +353,11 @@ public final class ReaderLibrary {
     }
 
     public func markRead(_ articleID: String, read: Bool = true) {
+        if shared != nil {
+            guard canBrowse else { return }
+            Task { try? await setSharedRead(articleID, read: read) }
+            return
+        }
         guard updateArticle(articleID, change: { $0.isRead = read }) else { return }
         if read {
             readSinceRefresh.insert(articleID)
@@ -248,6 +368,17 @@ public final class ReaderLibrary {
 
     @discardableResult
     public func markReadAndHide(_ articleID: String, in scope: ReaderScope) -> Bool {
+        if shared != nil {
+            guard canBrowse, snapshot.articles.contains(where: { $0.id == articleID }) else { return false }
+            Task {
+                do {
+                    try await setSharedRead(articleID, read: true)
+                    readSinceRefresh.remove(articleID)
+                    if scope == .saved { hiddenSavedIDs.insert(articleID) }
+                } catch { }
+            }
+            return true
+        }
         guard let article = snapshot.articles.first(where: { $0.id == articleID }),
               article.isRead || updateArticle(articleID, change: { $0.isRead = true }) else { return false }
         readSinceRefresh.remove(articleID)
@@ -256,6 +387,16 @@ public final class ReaderLibrary {
     }
 
     public func toggleSaved(_ articleID: String) {
+        if shared != nil {
+            guard canBrowse, let article = snapshot.articles.first(where: { $0.id == articleID }) else { return }
+            Task {
+                do {
+                    try await sendShared(.init(operation: "save", articleID: articleID, value: !article.isSaved, key: UUID().uuidString))
+                    hiddenSavedIDs.remove(articleID)
+                } catch { }
+            }
+            return
+        }
         if updateArticle(articleID, change: { $0.isSaved.toggle() }) {
             hiddenSavedIDs.remove(articleID)
         }
@@ -263,6 +404,18 @@ public final class ReaderLibrary {
 
     public func markAllRead(in scope: ReaderScope) {
         let matchesScope = articleFilter(for: scope)
+        if shared != nil {
+            guard canBrowse else { return }
+            let ids = snapshot.articles.filter { !$0.isRead && matchesScope($0) }.map(\.id)
+            guard !ids.isEmpty else { return }
+            Task {
+                do {
+                    try await sendShared(.init(operation: "readMany", value: true, ids: ids, key: UUID().uuidString))
+                    readSinceRefresh.formUnion(ids)
+                } catch { }
+            }
+            return
+        }
         var updated = snapshot
         var newlyRead: Set<String> = []
         for index in snapshot.articles.indices where !snapshot.articles[index].isRead {
@@ -277,6 +430,11 @@ public final class ReaderLibrary {
 
     public func unsubscribe(_ id: UUID) {
         removeSubscriptions { $0.id == id }
+    }
+
+    public func unsubscribeFromLibrary(_ id: UUID) async throws {
+        if shared != nil { try await sendShared(.init(operation: "deleteFeed", id: id)) }
+        else { unsubscribe(id) }
     }
 
     public func removeSampleSubscriptions() {
@@ -302,6 +460,11 @@ public final class ReaderLibrary {
         try commit(updated)
     }
 
+    public func moveSubscription(_ id: UUID, to category: String) async throws {
+        if shared != nil { try await sendShared(.init(operation: "moveFeed", id: id, folder: category)) }
+        else { try setCategory(category, for: id) }
+    }
+
     public func createFolder(_ input: String) throws {
         let name = try validatedFolderName(input)
         var updated = snapshot
@@ -320,6 +483,23 @@ public final class ReaderLibrary {
     public func deleteFolder(_ folder: String) throws {
         guard snapshot.folders.contains(folder) else { return }
         try changeFolder(folder, to: "")
+    }
+
+    public func createFolderOnLibrary(_ input: String) async throws {
+        if shared != nil { try await sendShared(.init(operation: "createFolder", name: input)) }
+        else { try createFolder(input) }
+    }
+
+    public func renameFolderOnLibrary(_ folder: String, to input: String) async throws -> String {
+        guard shared != nil else { return try renameFolder(folder, to: input) }
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await sendShared(.init(operation: "renameFolder", folder: folder, name: name))
+        return name
+    }
+
+    public func deleteFolderOnLibrary(_ folder: String) async throws {
+        if shared != nil { try await sendShared(.init(operation: "deleteFolder", folder: folder)) }
+        else { try deleteFolder(folder) }
     }
 
     private func validatedFolderName(_ input: String, replacing folder: String? = nil) throws -> String {

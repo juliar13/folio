@@ -1,0 +1,46 @@
+name: Test Folio
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: swift test
+      - run: bash Tests/BuildAppTests.sh
+      - run: npm --prefix web ci
+      - run: npm --prefix web run test:swift-api
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web run typecheck
+      - run: npm --prefix web test
+      - run: npm --prefix web run build
+      - run: npm --prefix web exec -- playwright install --with-deps chromium webkit
+      - run: npm --prefix web run test:browser
+      - run: npm --prefix web run test:browser
+        env:
+          FOLIO_BROWSER: webkit

@@ -158,11 +158,12 @@ struct SubscriptionFolderSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     let subscription: Subscription
     let library: ReaderLibrary
-    let onSave: (String, Subscription) throws -> Void
+    let onSave: (String, Subscription) async throws -> Void
     @State private var category: String
     @State private var error: String?
+    @State private var isSaving = false
 
-    init(subscription: Subscription, library: ReaderLibrary, onSave: @escaping (String, Subscription) throws -> Void) {
+    init(subscription: Subscription, library: ReaderLibrary, onSave: @escaping (String, Subscription) async throws -> Void) {
         self.subscription = subscription
         self.library = library
         self.onSave = onSave
@@ -182,6 +183,7 @@ struct SubscriptionFolderSheet: View {
                 Button("保存", action: save)
                     .keyboardShortcut(.defaultAction)
                     .tint(palette.accent)
+                    .disabled(isSaving)
             }
             .controlSize(.large)
         }
@@ -191,11 +193,16 @@ struct SubscriptionFolderSheet: View {
     }
 
     private func save() {
-        do {
-            try onSave(category, subscription)
-            dismiss()
-        } catch {
-            self.error = error.localizedDescription
+        guard !isSaving else { return }
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            do {
+                try await onSave(category, subscription)
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 }
@@ -209,6 +216,7 @@ struct FolderNameSheet: View {
     let onRename: (String, String) -> Void
     @State private var name: String
     @State private var error: String?
+    @State private var isSaving = false
 
     init(action: FolderNameAction, library: ReaderLibrary, onRename: @escaping (String, String) -> Void) {
         self.action = action
@@ -235,7 +243,7 @@ struct FolderNameSheet: View {
                 Button("保存", action: save)
                     .keyboardShortcut(.defaultAction)
                     .tint(palette.accent)
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("save-folder")
             }
             .controlSize(.large)
@@ -247,17 +255,22 @@ struct FolderNameSheet: View {
     }
 
     private func save() {
-        do {
-            switch action {
-            case .create:
-                try library.createFolder(name)
-            case .rename(let folder):
-                let renamed = try library.renameFolder(folder, to: name)
-                if renamed != folder { onRename(folder, renamed) }
+        guard !isSaving else { return }
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            do {
+                switch action {
+                case .create:
+                    try await library.createFolderOnLibrary(name)
+                case .rename(let folder):
+                    let renamed = try await library.renameFolderOnLibrary(folder, to: name)
+                    if renamed != folder { onRename(folder, renamed) }
+                }
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
             }
-            dismiss()
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 }
