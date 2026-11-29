@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { createLibrary } from '../src/server/library.mjs';
 import { decodeFeedDocument, parseFeed } from '../src/server/feeds.mjs';
-import { createHandler } from '../src/server/http.mjs';
+import { createHandler, listenerConfigs } from '../src/server/http.mjs';
 
 const address = 'https://example.org/rss';
 const feedXML = '<rss version="2.0"><channel><title>制作</title><link>https://example.org/</link><item><guid>a</guid><title>記事 A</title><description><![CDATA[<p>本文です</p>]]></description></item><item><guid>b</guid><title>記事 B</title></item></channel></rss>';
@@ -128,6 +128,31 @@ test('許可した LAN からの認証済み要求だけがライブラリを取
     assert.equal((await request({ authorization: 'Bearer fixture-token' }, '10.0.0.4')).status, 403);
     assert.equal((await request({ authorization: 'Bearer fixture-token', host: 'unknown.example' })).status, 403);
     assert.equal((await request({ authorization: 'Bearer fixture-token' })).headers['Cache-Control'], 'no-store');
+  } finally {
+    library.close();
+  }
+});
+
+test('LAN を有効にすると、既存のローカル接続と指定した LAN の両方で同じライブラリを読める', async () => {
+  const library = createLibrary(':memory:', { fetchFeed });
+  const token = 'fixture-token';
+  try {
+    const local = listenerConfigs({ port: 8787 });
+    const configured = listenerConfigs({ host: '192.168.2.3', network: '192.168.2.0/24', port: 8787 });
+    assert.deepEqual(local.map(({ host }) => host), ['127.0.0.1']);
+    assert.deepEqual(configured.map(({ host }) => host), ['127.0.0.1', '192.168.2.3']);
+    const [loopback, lan] = configured.map((config) => createHandler({ library, token, ...config }));
+    const request = (handler, host, address) => handler({
+      method: 'GET', path: '/api/library', address, headers: { host, authorization: 'Bearer ' + token }
+    });
+    const localResponse = await request(loopback, 'localhost:8787', '127.0.0.1');
+    const lanResponse = await request(lan, '192.168.2.3:8787', '192.168.2.5');
+    assert.equal(localResponse.status, 200);
+    assert.equal(lanResponse.status, 200);
+    assert.deepEqual(lanResponse.body, localResponse.body);
+    assert.equal((await request(lan, '192.168.2.3:8787', '192.168.3.5')).status, 403);
+    assert.equal((await request(lan, 'localhost:8787', '192.168.2.5')).status, 403);
+    assert.equal((await request(loopback, 'localhost:8787', '192.168.2.5')).status, 403);
   } finally {
     library.close();
   }

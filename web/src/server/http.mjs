@@ -20,12 +20,28 @@ const same = (actual, expected) => {
   return bytes.length === comparison.length && timingSafeEqual(bytes, comparison);
 };
 
-export function allowsPrivateSubnet(address, prefix) {
+function allowsPrivateSubnet(address, prefix) {
   if (!isIPv4(address) || !Number.isInteger(prefix) || prefix > 32) return false;
   const [a, b] = address.split('.').map(Number);
   return (a === 10 && prefix >= 8) ||
     (a === 172 && b >= 16 && b <= 31 && prefix >= 12) ||
     (a === 192 && b === 168 && prefix >= 16);
+}
+
+export function listenerConfigs({ host = '127.0.0.1', network, port, secure = false }) {
+  const loopback = '127.0.0.1';
+  if ((host !== loopback && (!allowsPrivateSubnet(host, 32) || !network)) ||
+      !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('待ち受けには 127.0.0.1、または専用のプライベート IPv4 と FOLIO_LAN_CIDR を指定してください。');
+  }
+  const defaultPort = secure ? 443 : 80;
+  const config = (address, names, cidr) => ({
+    host: address,
+    hosts: names.map((name) => port === defaultPort ? name : name + ':' + port),
+    networks: [cidr]
+  });
+  const local = config(loopback, [loopback, 'localhost'], loopback + '/32');
+  return host === loopback ? [local] : [local, config(host, [host], network)];
 }
 
 export function createHandler({ library, token, hosts, networks, secure = false, staticRoot, logError = () => {}, loadIcon = fetchFavicon }) {
