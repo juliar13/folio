@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { articleDate, articleID, articleText, type Article, type Feed, type Snapshot, type useLibrary } from './library';
+import { useMobilePageTurn, type Page } from './mobile-page-turn';
 import { LibraryDialog, type Dialog } from './subscription-dialog';
 
 type Library = ReturnType<typeof useLibrary>;
 type Scope = { kind: 'all' | 'today' | 'unread' | 'saved' } | { kind: 'folder' | 'feed'; value: string };
-type Page = 'feeds' | 'list' | 'reader';
 const all: Scope = { kind: 'all' };
 const names = {
   all: 'すべての記事', today: '今日の記事', unread: '未読', saved: '保存済み'
@@ -84,12 +84,13 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
   const activeScope = ('value' in scope && ((scope.kind === 'feed' && !feeds.has(scope.value)) ||
     (scope.kind === 'folder' && !snapshot.folders.includes(scope.value)))) ? all : scope;
   const opened = snapshot.articles.find((article) => articleID(article) === selected);
+  const page = mode === 'reader' && !opened ? 'list' : mode;
   const title = 'value' in activeScope
     ? activeScope.kind === 'feed' ? feeds.get(activeScope.value)?.title : activeScope.value
     : names[activeScope.kind];
 
   useEffect(() => { setRecent(new Set()); }, [snapshot.lastRefresh]);
-  useEffect(() => { readerPane.current?.scrollTo(0, 0); }, [selected]);
+  useLayoutEffect(() => { readerPane.current?.scrollTo(0, 0); }, [selected]);
 
   const unread = new Map<string, number>();
   let totalUnread = 0;
@@ -119,9 +120,18 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
     const text = [article.entry.title, article.entry.summary, articleText(article.entry.content),
       article.entry.author, feeds.get(article.subscriptionID)?.title].join(' ').normalize('NFKC').toLocaleLowerCase();
     return terms.every((term) => text.includes(term));
-  }).sort((a, b) => {
+  }).sort(compareArticles);
+
+  function compareArticles(a: Article, b: Article) {
     const order = articleDate(b) - articleDate(a) || b.receivedAt - a.receivedAt || articleID(a).localeCompare(articleID(b));
     return oldest ? -order : order;
+  }
+
+  const firstAtOrAfterOpened = opened ? matches.findIndex((article) => compareArticles(article, opened) >= 0) : -1;
+  const previous = opened && matches[(firstAtOrAfterOpened < 0 ? matches.length : firstAtOrAfterOpened) - 1];
+  const next = opened && matches.find((article) => compareArticles(article, opened) > 0);
+  const { isMobile, workspace, preview } = useMobilePageTurn({
+    page, opened, previous, next, dialogOpen: Boolean(dialog), changePage: setMode, openArticle: open
   });
 
   function select(next: Scope) {
@@ -134,13 +144,15 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
     setRecent((ids) => new Set(ids).add(id));
   }
 
-  async function open(article: Article) {
+  async function open(article: Article, signal?: AbortSignal) {
     const id = articleID(article);
     const result = await library.execute({ operation: 'read', articleID: id, value: true });
-    if (!result) return;
+    if (!result) return false;
     remember(id);
+    if (signal?.aborted) return false;
     setSelected(id);
     setMode('reader');
+    return true;
   }
 
   async function toggleRead(article: Article) {
@@ -198,9 +210,25 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
       action={() => select(item)} icon={<FeedMark feed={feed} />} />;
   }
 
+  function renderArticle(article: Article) {
+    return <article>
+      <div className="reader-toolbar">
+        <button className="mobile-only text-button back" onClick={() => setMode('list')}>‹ 記事一覧に戻る</button>
+        <button className="subtle" disabled={library.busy} onClick={() => void toggleRead(article)}>{article.isRead ? '未読にする' : '既読にする'}</button>
+        <button className="subtle" disabled={library.busy} onClick={() => toggleSaved(article)}>{article.isSaved ? '保存を解除' : '♡ 保存'}</button>
+      </div>
+      <div className="reader-meta"><FeedMark feed={feeds.get(article.subscriptionID)} />{feeds.get(article.subscriptionID)?.title}
+        <time>{fullDate.format(articleDate(article))}</time></div>
+      <h1>{article.entry.title}</h1>
+      {article.entry.author && <p className="byline">{article.entry.author}</p>}
+      <div className="article-copy">{articleText(article.entry.content) || article.entry.summary}</div>
+      {article.entry.link && <a className="original-link" href={article.entry.link} target="_blank" rel="noopener noreferrer">元の記事を開く ↗</a>}
+    </article>;
+  }
+
   const layout = { '--sidebar-size': sidebarWidth + 'px', '--list-size': listWidth + 'px' } as CSSProperties;
-  return <main className="workspace" data-page={mode} style={layout}>
-    <nav className="sidebar pane" aria-label="購読先">
+  return <main ref={workspace} className="workspace" data-page={page} style={layout}>
+    <nav className="sidebar pane" data-screen="feeds" inert={isMobile && page !== 'feeds'} aria-label="購読先">
       <header className="brand"><FolioMark /><div><strong>Folio</strong><span>RSS リーダー</span></div></header>
       <div className="sidebar-actions">
         <button className="primary" onClick={() => setDialog({ kind: 'feed' })}>＋　フィードを追加</button>
@@ -239,7 +267,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
     </nav>
     <Divider pane="sidebar" width={sidebarWidth} change={(value) => resize('sidebar', value)} />
 
-    <section className="items pane" aria-labelledby="scope-title">
+    <section className="items pane" data-screen="list" inert={isMobile && page !== 'list'} aria-labelledby="scope-title">
       <header className="list-header">
         <button className="mobile-only text-button back" onClick={() => setMode('feeds')}>‹ 購読先</button>
         <div className="title-row"><h1 id="scope-title">{title}</h1><span>{matches.length} 件</span></div>
@@ -275,21 +303,14 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
     </section>
     <Divider pane="list" width={listWidth} change={(value) => resize('list', value)} />
 
-    <section ref={readerPane} className="reader pane" aria-label="記事本文">
-      {opened ? <article>
-        <div className="reader-toolbar">
-          <button className="mobile-only text-button back" onClick={() => setMode('list')}>‹ 記事一覧に戻る</button>
-          <button className="subtle" disabled={library.busy} onClick={() => void toggleRead(opened)}>{opened.isRead ? '未読にする' : '既読にする'}</button>
-          <button className="subtle" disabled={library.busy} onClick={() => toggleSaved(opened)}>{opened.isSaved ? '保存を解除' : '♡ 保存'}</button>
-        </div>
-        <div className="reader-meta"><FeedMark feed={feeds.get(opened.subscriptionID)} />{feeds.get(opened.subscriptionID)?.title}
-          <time>{fullDate.format(articleDate(opened))}</time></div>
-        <h1>{opened.entry.title}</h1>
-        {opened.entry.author && <p className="byline">{opened.entry.author}</p>}
-        <div className="article-copy">{articleText(opened.entry.content) || opened.entry.summary}</div>
-        {opened.entry.link && <a className="original-link" href={opened.entry.link} target="_blank" rel="noopener noreferrer">元の記事を開く ↗</a>}
-      </article> : <div className="reader-empty"><FolioMark /><strong>記事を選択</strong><span>一覧から読みたい記事を選んでください。</span></div>}
+    <section ref={readerPane} className="reader pane" data-screen="reader" inert={isMobile && page !== 'reader'} aria-label="記事本文">
+      {opened ? renderArticle(opened) :
+        <div className="reader-empty"><FolioMark /><strong>記事を選択</strong><span>一覧から読みたい記事を選んでください。</span></div>}
     </section>
+    {isMobile && <>
+      {preview && <div className="reader pane" data-screen="preview" inert aria-hidden="true">{renderArticle(preview)}</div>}
+      <div className="page-fold" aria-hidden="true" hidden />
+    </>}
     {dialog && <LibraryDialog dialog={dialog} snapshot={snapshot} library={library} close={() => setDialog(null)}
       selectFeed={(value) => select({ kind: 'feed', value })} />}
   </main>;

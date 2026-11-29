@@ -14,6 +14,52 @@ const options = {
   })
 };
 
+const engine = process.env.FOLIO_BROWSER === 'webkit' ? webkit : chromium;
+
+async function signIn(page, base) {
+  await page.goto(base);
+  await page.getByLabel('接続キー').fill(token);
+  await page.getByRole('button', { name: '接続する' }).click();
+  await page.getByRole('heading', { name: 'すべての記事' }).waitFor();
+}
+
+async function touchGesture(page) {
+  const session = engine === chromium ? await page.context().newCDPSession(page) : null;
+  let point;
+  let target;
+  async function dispatch(type, x, y) {
+    point = { x, y };
+    const finished = type === 'End' || type === 'Cancel';
+    if (session) {
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touch' + type,
+        touchPoints: finished ? [] : [point]
+      });
+    } else {
+      const touch = { identifier: 1, clientX: x, clientY: y };
+      await target.dispatchEvent('touch' + type.toLowerCase(), {
+        touches: finished ? [] : [touch],
+        targetTouches: finished ? [] : [touch],
+        changedTouches: [touch]
+      });
+    }
+  }
+  return {
+    start(x, y, element = page.locator('.workspace')) {
+      target = element;
+      return dispatch('Start', x, y);
+    },
+    move: (x, y) => dispatch('Move', x, y),
+    end: () => dispatch('End', point.x, point.y),
+    cancel: () => dispatch('Cancel', point.x, point.y),
+    async swipe(fromX, fromY, toX, toY) {
+      await this.start(fromX, fromY);
+      await this.move(toX, toY);
+      await this.end();
+    }
+  };
+}
+
 test('PC とスマホで記事を読み、停止時はエラーになり、復帰時は状態を再取得する', async () => {
   const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
     url, title: '制作ノート', websiteURL: url, entries: [
@@ -31,20 +77,14 @@ test('PC とスマホで記事を読み、停止時はエラーになり、復�
     hosts.push(host + ':' + selectedPort);
     return { server, port: selectedPort };
   };
-  const browser = await (process.env.FOLIO_BROWSER === 'webkit' ? webkit : chromium).launch();
+  const browser = await engine.launch();
   let server;
   try {
     let port;
     ({ server, port } = await boot(0));
     const base = 'http://' + host + ':' + port;
     const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
-    const signIn = async (screen) => {
-      await screen.goto(base);
-      await screen.getByLabel('接続キー').fill(token);
-      await screen.getByRole('button', { name: '接続する' }).click();
-      await screen.getByRole('heading', { name: 'すべての記事' }).waitFor();
-    };
-    await signIn(page);
+    await signIn(page, base);
     const sidebar = page.getByRole('navigation', { name: '購読先' });
     await sidebar.locator('.feed-mark img').evaluate((icon) => icon.decode());
     await page.getByRole('button', { name: /記事 A/ }).locator('.feed-mark img').evaluate((icon) => icon.decode());
@@ -86,7 +126,7 @@ test('PC とスマホで記事を読み、停止時はエラーになり、復�
 
     const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await library.execute({ operation: 'read', articleID: b.subscriptionID + '/' + b.entry.id, value: false });
-    await signIn(mobile);
+    await signIn(mobile, base);
     await mobile.getByRole('button', { name: /記事 B/ }).click();
     await mobile.getByRole('heading', { name: '記事 B' }).waitFor();
     await mobile.getByRole('button', { name: '記事一覧に戻る' }).click();
@@ -97,4 +137,151 @@ test('PC とスマホで記事を読み、停止時はエラーになり、復�
     await server?.close();
     await library.close();
   }
+});
+
+async function mobileReader(t, entries) {
+  const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
+    url, title: '制作ノート', websiteURL: url, entries
+  }) });
+  const hosts = [];
+  const server = createHTTPServer({ ...options, library, hosts });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await server.close();
+    await library.close();
+  });
+  await library.execute({ operation: 'add', url: 'https://example.org/rss' });
+  await server.listen({ host, port: 0 });
+  hosts.push(host + ':' + server.server.address().port);
+  browser = await engine.launch();
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await signIn(page, 'http://' + hosts[0]);
+  return { library, page, touch: await touchGesture(page) };
+}
+
+test('スマホの左スワイプで右上の角からページがめくれる', async (t) => {
+  const { page, touch } = await mobileReader(t, [
+    { id: 'a', title: '記事 A', content: '本文の段落です。\n'.repeat(100), summary: '概要' }
+  ]);
+  const article = page.getByRole('heading', { name: '記事 A' });
+  const currentPage = () => page.locator('.workspace').getAttribute('data-page');
+  const waitForPage = (name) => page.locator(`.workspace[data-page="${name}"]`).waitFor({ timeout: 2_000 });
+
+  await touch.swipe(300, 400, 80, 400);
+  assert.equal(await currentPage(), 'list');
+  await touch.swipe(8, 400, 255, 400);
+  assert.equal(await currentPage(), 'list');
+
+  await touch.start(70, 400);
+  await touch.move(220, 402);
+  assert.equal(await page.locator('.sidebar').evaluate((pane) => getComputedStyle(pane).visibility), 'visible');
+  await touch.end();
+  await waitForPage('feeds');
+
+  await touch.start(300, 400);
+  await touch.move(250, 400);
+  const corner = await page.locator('.sidebar').evaluate((pane) => ({
+    width: pane.clientWidth,
+    height: pane.clientHeight,
+    points: Array.from(getComputedStyle(pane).clipPath.matchAll(/([\d.]+)px ([\d.]+)px/g),
+      ([, x, y]) => [Number(x), Number(y)])
+  }));
+  assert.ok(corner.points.some(([x, y]) => y === 0 && x > 0 && x < corner.width));
+  assert.ok(corner.points.some(([x, y]) => x === corner.width && y > 0 && y < corner.height));
+  assert.ok(corner.points.some(([x, y]) => x === corner.width && y === corner.height));
+  await touch.end();
+  await page.locator('.sidebar[data-turn]').waitFor({ state: 'detached', timeout: 2_000 });
+  assert.equal(await currentPage(), 'feeds');
+  await touch.start(300, 400);
+  await touch.move(80, 400);
+  await touch.cancel();
+  await page.locator('.sidebar[data-turn]').waitFor({ state: 'detached', timeout: 2_000 });
+  assert.equal(await currentPage(), 'feeds');
+  await touch.swipe(300, 400, 80, 400);
+  await waitForPage('list');
+
+  const search = page.getByRole('textbox', { name: '記事を検索' });
+  const searchBox = await search.boundingBox();
+  const searchX = Math.round(searchBox.x + searchBox.width / 2);
+  const searchY = Math.round(searchBox.y + searchBox.height / 2);
+  await touch.start(searchX, searchY, search);
+  await touch.move(searchX + 110, searchY);
+  assert.equal(await page.locator('.sidebar').evaluate((pane) => getComputedStyle(pane).visibility), 'hidden');
+  await touch.end();
+  assert.equal(await currentPage(), 'list');
+  await page.getByRole('button', { name: /記事 A/ }).tap();
+  await article.waitFor();
+
+  if (engine === chromium) {
+    await touch.start(175, 650);
+    await touch.move(178, 520);
+    await touch.move(180, 320);
+    await touch.end();
+    await page.waitForFunction(() => document.querySelector('.reader').scrollTop > 100);
+  } else {
+    await page.locator('.reader').evaluate((pane) => pane.scrollTop = 250);
+    await touch.swipe(175, 650, 180, 320);
+  }
+  assert.equal(await currentPage(), 'reader');
+  await page.getByRole('button', { name: '記事一覧に戻る' }).dispatchEvent('click');
+  await waitForPage('list');
+  await touch.swipe(300, 400, 70, 400);
+  await waitForPage('reader');
+  await article.waitFor();
+  assert.ok(await page.locator('.reader').evaluate((pane) => pane.scrollTop > 100));
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForFunction(() => matchMedia('(prefers-reduced-motion: reduce)').matches, undefined, { timeout: 2_000 });
+  await page.getByRole('button', { name: '記事一覧に戻る' }).tap();
+  await waitForPage('list');
+  await touch.start(300, 400);
+  await touch.move(70, 400);
+  assert.equal(await page.locator('.reader').evaluate((pane) => getComputedStyle(pane).visibility), 'hidden');
+  await touch.end();
+  await waitForPage('reader');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+});
+
+test('スマホの本文は右スワイプで前の記事、左スワイプで次の記事へ進む', async (t) => {
+  const { library, page, touch } = await mobileReader(t, ['A', 'B', 'C'].map((letter, index) => ({
+    id: letter, title: '記事 ' + letter, content: '本文の段落です。\n'.repeat(100), summary: '',
+    publishedAt: Date.UTC(2026, 10, 23 - index)
+  })));
+  const read = (id) => library.state().snapshot.articles.find(({ entry }) => entry.id === id).isRead;
+  const reader = page.getByRole('region', { name: '記事本文' });
+  const waitForArticle = (letter) => reader.getByRole('heading', { name: '記事 ' + letter }).waitFor({ timeout: 2_000 });
+  await page.getByRole('button', { name: /記事 B/ }).tap();
+  await waitForArticle('B');
+  await reader.evaluate((pane) => pane.scrollTop = 350);
+
+  await touch.start(300, 400);
+  await touch.move(220, 400);
+  assert.equal(await read('C'), false);
+  await touch.cancel();
+  await page.locator('[data-screen="reader"][data-turn]').waitFor({ state: 'detached', timeout: 2_000 });
+  await waitForArticle('B');
+  assert.equal(await read('C'), false);
+  assert.equal(await reader.evaluate((pane) => pane.scrollTop), 350);
+
+  await touch.swipe(300, 400, 70, 400);
+  await waitForArticle('C');
+  assert.equal(await read('C'), true);
+  assert.equal(await reader.evaluate((pane) => pane.scrollTop), 0);
+  await touch.swipe(300, 400, 70, 400);
+  await waitForArticle('C');
+  await touch.swipe(70, 400, 300, 400);
+  await waitForArticle('B');
+  await touch.swipe(70, 400, 300, 400);
+  await waitForArticle('A');
+  assert.equal(await read('A'), true);
+  await touch.swipe(70, 400, 300, 400);
+  await waitForArticle('A');
+
+  await page.getByRole('button', { name: '記事一覧に戻る' }).tap();
+  await page.getByLabel('並び順').selectOption('oldest');
+  await page.getByRole('button', { name: /記事 B/ }).tap();
+  await waitForArticle('B');
+  await touch.swipe(300, 400, 70, 400);
+  await waitForArticle('A');
 });

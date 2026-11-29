@@ -176,11 +176,29 @@ dialog::backdrop { background: rgb(12 26 18 / .45); }
 .rename-form input { flex: 1; }
 
 @media (max-width: 779px) {
-  .workspace { display: block; }
-  .workspace .pane { height: 100%; }
-  .workspace .divider, .workspace .pane { display: none; }
-  [data-page="feeds"] .sidebar, [data-page="list"] .items { display: flex; }
-  [data-page="reader"] .reader { display: block; }
+  .workspace { display: block; position: relative; overflow: clip; }
+  .workspace .divider { display: none; }
+  .workspace .pane { position: absolute; inset: 0; visibility: hidden; }
+  .workspace .pane, .sidebar-scroll, .list-scroll { touch-action: pan-y pinch-zoom; }
+  [data-page="feeds"] .sidebar, [data-page="list"] .items, [data-page="reader"] [data-screen="reader"],
+  .workspace .pane[data-turn] { visibility: visible; }
+  .pane[data-turn] { pointer-events: none; }
+  .pane[data-turn="underlay"] { z-index: 1; }
+  .pane[data-turn="sheet"] { z-index: 2; }
+  .page-fold, .page-fold::before, .page-fold::after { position: absolute; inset: 0; pointer-events: none; }
+  .page-fold { z-index: 3; }
+  .page-fold::before, .page-fold::after { content: ""; }
+  .page-fold::before {
+    background: linear-gradient(var(--fold-direction), transparent calc(var(--fold-edge) - 30px),
+      rgb(12 26 18 / .25) var(--fold-edge), transparent var(--fold-edge));
+  }
+  .page-fold::after {
+    clip-path: var(--fold-shape);
+    background: linear-gradient(var(--fold-direction),
+      light-dark(#b9c2b5, #111a15) var(--fold-edge),
+      light-dark(#fffef7, #404e42) calc(var(--fold-edge) + 16px),
+      light-dark(#e4e8dc, #29372e) calc(var(--fold-edge) + 78px));
+  }
   .mobile-only { display: inline-block; }
   .brand, .list-header { padding-top: 13px; }
   .list-header .back { margin-bottom: 4px; }
