@@ -16,7 +16,7 @@ struct ArticleListPane: View {
     let select: (Article) -> Void
     let toggleRead: (Article) -> Void
     let toggleSaved: (Article) -> Void
-    let markAllRead: () -> Void
+    let requestMarkAllRead: () -> Void
     let editCategory: (Subscription) -> Void
     let removeFeed: (Subscription) -> Void
 
@@ -70,6 +70,7 @@ struct ArticleListPane: View {
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(palette.ink)
                 .lineLimit(1)
+                .help(title)
                 .accessibilityAddTraits(.isHeader)
 
             HStack(spacing: 8) {
@@ -108,41 +109,68 @@ struct ArticleListPane: View {
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(searchFocused ? palette.accent : palette.line))
 
-            HStack {
-                Text(hasSearch ? "検索結果 \(articles.count) 件" : "\(articles.count) 件の記事")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.muted)
-                Spacer(minLength: 5)
-                Menu {
-                    Picker("並び順", selection: $sortOrder) {
-                        ForEach(ReaderArticleOrder.allCases, id: \.self) { order in Text(order.label).tag(order) }
-                    }
-                    Divider()
-                    Button("この一覧をすべて既読にする", action: markAllRead)
-                        .disabled(hasSearch || !articles.contains(where: { !$0.isRead }))
-                    if case .subscription(let id) = scope, let source = sources[id] {
-                        Divider()
-                        Button("カテゴリを編集…") { editCategory(source) }
-                        Button("購読を解除…", role: .destructive) { removeFeed(source) }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: sortOrder == .newest ? "arrow.down" : "arrow.up")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text(sortOrder.label).font(.system(size: 11, weight: .medium))
-                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-                    }
-                    .foregroundStyle(palette.muted)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    articleCountAndMarkAllRead
+                    Spacer(minLength: 5)
+                    sortMenu
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("記事の並び順と操作")
+                VStack(alignment: .leading, spacing: 7) {
+                    articleCountAndMarkAllRead
+                    sortMenu.frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
         .padding(.horizontal, 20)
         .padding(.top, 31)
         .padding(.bottom, 12)
+    }
+
+    private var articleCountAndMarkAllRead: some View {
+        HStack(spacing: 8) {
+            Text(hasSearch ? "検索結果 \(articles.count) 件" : "\(articles.count) 件の記事")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.muted)
+                .lineLimit(1)
+            markAllReadButton
+        }
+    }
+
+    private var markAllReadButton: some View {
+        Button(action: requestMarkAllRead) {
+            Label("すべて既読にする", systemImage: "checkmark")
+                .labelStyle(.titleAndIcon)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+        .help("この一覧をすべて既読にする")
+        .disabled(hasSearch || !articles.contains(where: { !$0.isRead }))
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("並び順", selection: $sortOrder) {
+                ForEach(ReaderArticleOrder.allCases, id: \.self) { order in Text(order.label).tag(order) }
+            }
+            if case .subscription(let id) = scope, let source = sources[id] {
+                Divider()
+                Button("カテゴリを編集…") { editCategory(source) }
+                Button("購読を解除…", role: .destructive) { removeFeed(source) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: sortOrder == .newest ? "arrow.down" : "arrow.up")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(sortOrder.label).font(.system(size: 11, weight: .medium))
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundStyle(palette.muted)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("記事の並び順と操作")
     }
 
     private var emptyState: some View {

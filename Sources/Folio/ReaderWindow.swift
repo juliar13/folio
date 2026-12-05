@@ -23,6 +23,7 @@ struct ReaderWindow: View {
     @State private var categoriesShowingFeedsWithoutUnread: Set<String> = []
     @State private var removal: LibraryRemoval?
     @State private var opmlMessage: (title: String, detail: String)?
+    @State private var markAllReadRequest: (scope: ReaderScope, title: String)?
 
     init(library: ReaderLibrary, navigation: ReaderNavigation, shortcuts: ReaderShortcuts, showsSidebar: Binding<Bool>) {
         self.library = library
@@ -59,6 +60,7 @@ struct ReaderWindow: View {
 
     private var acceptsHistoryNavigation: Bool {
         library.canBrowse && navigation.dialog == nil && removal == nil && opmlMessage == nil
+            && markAllReadRequest == nil
             && !navigation.isImportingOPML && !navigation.isExportingOPML
     }
 
@@ -103,6 +105,7 @@ struct ReaderWindow: View {
             navigation.opmlExport = nil
             removal = nil
             opmlMessage = nil
+            markAllReadRequest = nil
             selection.clear()
         }
         .fileImporter(
@@ -204,10 +207,18 @@ struct ReaderWindow: View {
                     sources: sourceByID, selectedID: selection.id, searchRequest: navigation.searchRequest,
                     query: $query, sortOrder: $sortOrder, searchFocused: $searchFocused,
                     select: open, toggleRead: toggleRead, toggleSaved: { library.toggleSaved($0.id) },
-                    markAllRead: { library.markAllRead(in: scope) },
+                    requestMarkAllRead: { _ = requestMarkAllRead() },
                     editCategory: { navigation.dialog = .category($0) },
                     removeFeed: { removal = .feed($0) }
                 )
+                .alert("すべて既読にしますか？", isPresented: Binding(
+                    get: { markAllReadRequest != nil }, set: { if !$0 { markAllReadRequest = nil } }
+                ), presenting: markAllReadRequest) { request in
+                    Button("すべて既読にする", role: .destructive) { library.markAllRead(in: request.scope) }
+                    Button("キャンセル", role: .cancel) { }
+                } message: { request in
+                    Text("「\(request.title)」の未読記事をすべて既読にします。")
+                }
                 .frame(width: widths.list)
                 paneDivider(.list, widths: baseWidths, palette: palette)
                 let readerArticle = selection.openID == nil ? nil : selectedArticle
@@ -265,6 +276,7 @@ struct ReaderWindow: View {
     private func selectScope(_ destination: ReaderScope) {
         searchFocused = false
         guard scope != destination else { return }
+        markAllReadRequest = nil
         scope = destination
         if !listedArticles.contains(where: { $0.id == selection.id }) {
             selection.clear()
@@ -319,9 +331,7 @@ struct ReaderWindow: View {
             let direction: ReaderArticleDirection = action == .nextArticle || action == .selectNextArticle ? .next : .previous
             let opening = action == .nextArticle || action == .previousArticle
             return selection.move(direction, opening: opening, in: scope, search: query, order: sortOrder, library: library)
-        case .markAllRead:
-            guard canMarkListRead else { return false }
-            library.markAllRead(in: scope)
+        case .markAllRead: return requestMarkAllRead()
         case .toggleArticle: return selection.toggleOpen(in: library)
         case .openOriginal:
             guard let url = selectedArticle?.websiteURL else { return false }
@@ -335,6 +345,12 @@ struct ReaderWindow: View {
             library.toggleSaved(selectedArticle.id)
         case .showHelp: navigation.dialog = .shortcutHelp
         }
+        return true
+    }
+
+    private func requestMarkAllRead() -> Bool {
+        guard acceptsHistoryNavigation, canMarkListRead else { return false }
+        markAllReadRequest = (scope, scopeTitle)
         return true
     }
 
