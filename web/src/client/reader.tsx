@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
-import { articleDate, articleID, articleText, type Article, type Feed, type Snapshot, type useLibrary } from './library';
+import { articleDate, articleID, type Article, type Feed, type Snapshot, type useLibrary } from './library';
+import { ArticleCopy, articleText } from './article-copy';
 import { useMobilePageTurn, type Page } from './mobile-page-turn';
 import { LibraryDialog, type Dialog } from './subscription-dialog';
 
@@ -221,7 +222,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
         <time>{fullDate.format(articleDate(article))}</time></div>
       <h1>{article.entry.title}</h1>
       {article.entry.author && <p className="byline">{article.entry.author}</p>}
-      <div className="article-copy">{articleText(article.entry.content) || article.entry.summary}</div>
+      <ArticleCopy entry={article.entry} />
       {article.entry.link && <a className="original-link" href={article.entry.link} target="_blank" rel="noopener noreferrer">元の記事を開く ↗</a>}
     </article>;
   }

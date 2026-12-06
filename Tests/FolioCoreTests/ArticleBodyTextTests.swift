@@ -76,13 +76,19 @@ struct ArticleBodyTextTests {
 
         #expect(first.id == "42")
         #expect(first.url.absoluteString == "https://x.com/creator/status/42")
-        #expect(ArticleBodyText.readerBlocks(from: html, articleURL: articleURL) == [
-            .xPost(first, fallback: ""), .text("この参考リンクを読む。"), .xPost(second, fallback: ""),
-        ])
+        let blocks = ArticleBodyText.readerBlocks(from: html, articleURL: articleURL)
+        try #require(blocks.count == 3)
+        #expect(blocks.first == .xPost(first, fallback: ""))
+        #expect(blocks.last == .xPost(second, fallback: ""))
+        if case let .html(link) = blocks[1] {
+            #expect(link.markup.contains(#"<a href="https://x.com/creator/status/7">参考リンク</a>"#))
+        } else {
+            Issue.record("Expected a clickable reference")
+        }
         #expect(ArticleBodyText.readerBlocks(from: "", articleURL: articleURL) == [.xPost(first, fallback: "")])
     }
 
-    @Test func leavesInactiveAndUnrelatedMarkupAsPlainText() {
+    @Test func omitsInactiveMarkupAndKeepsUnrelatedLinksOutsideXPlayers() throws {
         let html = """
         <!-- <blockquote class="twitter-video"><a href="https://x.com/a/status/1">hidden</a></blockquote> -->
         <template><iframe src="https://platform.twitter.com/embed/Tweet.html?id=2"></iframe></template>
@@ -95,8 +101,23 @@ struct ArticleBodyTextTests {
         <p>本文</p>
         """
 
-        #expect(ArticleBodyText.readerBlocks(from: html) == [
-            .text("偽の投稿"), .text("https://x.com/a/status/7/photo/1"), .text("https://x.com/a/status/8?s=20 を参照。"), .text("本文"),
-        ])
+        let blocks = ArticleBodyText.readerBlocks(from: html)
+        let block = try #require(blocks.first)
+        #expect(blocks.count == 1)
+        if case let .html(body) = block {
+            #expect(body.fallback == "偽の投稿\n\nhttps://x.com/a/status/7/photo/1\n\nhttps://x.com/a/status/8?s=20 を参照。\n\n本文")
+            #expect(!body.markup.contains("hidden"))
+            #expect(!body.markup.contains("iframe"))
+        } else {
+            Issue.record("Expected a regular quotation")
+        }
+    }
+
+    @Test func hidesAnExcerptThatRepeatsTheLead() {
+        let body = "記事の冒頭です。\n\n2段落目"
+        #expect(ArticleBodyText.readerExcerpt("記事の冒頭 […]", body: body) == nil)
+        #expect(ArticleBodyText.readerExcerpt(body, body: body) == nil)
+        #expect(ArticleBodyText.readerExcerpt("別の要旨", body: body) == "別の要旨")
+        #expect(ArticleBodyText.readerExcerpt("抜粋のみ", body: "") == "抜粋のみ")
     }
 }

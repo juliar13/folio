@@ -9,9 +9,10 @@ public struct FeedEntry: Identifiable, Codable, Equatable, Sendable {
     public var author: String?
     public var publishedAt: Date?
     public var imageURL: URL?
+    public var contentBaseURL: URL?
 
     public init(id: String, title: String, link: URL? = nil, summary: String = "", content: String = "",
-                author: String? = nil, publishedAt: Date? = nil, imageURL: URL? = nil) {
+                author: String? = nil, publishedAt: Date? = nil, imageURL: URL? = nil, contentBaseURL: URL? = nil) {
         self.id = id
         self.title = title
         self.link = link
@@ -20,6 +21,7 @@ public struct FeedEntry: Identifiable, Codable, Equatable, Sendable {
         self.author = author
         self.publishedAt = publishedAt
         self.imageURL = imageURL
+        self.contentBaseURL = contentBaseURL
     }
 }
 

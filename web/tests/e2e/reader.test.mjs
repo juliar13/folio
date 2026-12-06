@@ -160,6 +160,31 @@ async function mobileReader(t, entries) {
   return { library, page, touch: await touchGesture(page) };
 }
 
+test('本文内の写真と太字を表示し、同じカバー画像は繰り返さない', async (t) => {
+  const photo = 'https://example.org/photo.png';
+  const { page } = await mobileReader(t, [{
+    id: 'rich', title: '写真の記事', contentBaseURL: 'https://example.org/feed.xml', imageURL: photo,
+    link: 'https://example.org/articles/rich', summary: '記事の冒頭 […]',
+    content: `<p><img src="/photo.png" alt="本文の写真"></p>
+      <p><strong>記事の冒頭</strong>、<a href="/related">関連情報</a></p>
+      <img src="javascript:void(0)" alt="無効な画像">
+      <script>配信元スクリプト</script>`
+  }]);
+  await page.route(photo, (route) => route.fulfill({
+    contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW2QAAAAASUVORK5CYII=', 'base64')
+  }));
+  await page.getByRole('button', { name: /写真の記事/ }).click();
+  const copy = page.locator('.article-copy');
+  const image = copy.getByRole('img', { name: '本文の写真' });
+  await image.waitFor({ timeout: 2_000 });
+  await image.evaluate((element) => element.decode());
+  assert.equal(await copy.locator('img').count(), 1);
+  assert.equal(await copy.locator('p').first().getByRole('img').count(), 1);
+  assert.equal(await copy.locator('strong').innerText(), '記事の冒頭');
+  assert.equal(await copy.getByRole('link', { name: '関連情報' }).getAttribute('href'), 'https://example.org/related');
+  assert.doesNotMatch(await copy.innerText(), /配信元スクリプト/);
+});
+
 test('スマホの左スワイプで右上の角からページがめくれる', async (t) => {
   const { page, touch } = await mobileReader(t, [
     { id: 'a', title: '記事 A', content: '本文の段落です。\n'.repeat(100), summary: '概要' }

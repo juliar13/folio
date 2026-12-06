@@ -20,6 +20,8 @@ export interface Article {
     author?: string;
     link?: string;
     publishedAt?: number;
+    imageURL?: string;
+    contentBaseURL?: string;
   };
 }
 
@@ -55,7 +57,6 @@ export interface Command {
 
 export const articleID = (article: Article) => article.subscriptionID.toUpperCase() + '/' + article.entry.id;
 export const articleDate = (article: Article) => article.entry.publishedAt ?? article.receivedAt;
-export const articleText = (text: string) => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 
 class APIError extends Error {
   constructor(readonly status: number, message: string) { super(message); }

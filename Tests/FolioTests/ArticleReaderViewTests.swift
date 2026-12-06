@@ -62,6 +62,39 @@ struct ArticleReaderViewTests {
         #expect(player.configuration.mediaTypesRequiringUserActionForPlayback == .all)
     }
 
+    @Test func rendersFeedPhotosAndFormattingInTheArticlePane() async throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let photo = try #require(URL(string: "https://example.com/photo.jpg"))
+        let article = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "rich", title: "写真の記事", link: URL(string: "https://example.com/article/1"),
+            summary: "記事の冒頭 […]", content: """
+            <p><img src="/photo.jpg" alt="本文の写真"></p>
+            <p><strong>記事の冒頭</strong>、<a href="/related">関連情報</a></p>
+            <img src="javascript:void(0)" alt="無効な画像">
+            <script>document.body.innerHTML = '非表示';</script>
+            """, imageURL: photo
+        ))
+        let window = readerWindow(article, source: source, store: nil)
+        let hosting = try #require(window.contentView)
+        let reader = try #require(webView(in: hosting))
+        var images: [String]?
+        for _ in 0..<100 {
+            images = try await reader.evaluateJavaScript("Array.from(document.images, image => image.src)") as? [String]
+            if images?.isEmpty == false { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(images == [photo.absoluteString])
+        let lead = try await reader.evaluateJavaScript("document.querySelector('strong')?.textContent") as? String
+        let link = try await reader.evaluateJavaScript("document.querySelector('a')?.href") as? String
+        let order = try await reader.evaluateJavaScript(
+            "document.querySelector('img').compareDocumentPosition(document.querySelector('strong'))"
+        ) as? Int
+        #expect(lead == "記事の冒頭")
+        #expect(link == "https://example.com/related")
+        #expect(order == 4)
+        #expect(!reader.configuration.websiteDataStore.isPersistent)
+    }
+
     @Test func opensTheOriginalInTheBrowserOrInTheArticlePane() async throws {
         let source = Subscription(title: "配信元", url: nil)
         let url = try #require(URL(string: "http://127.0.0.1:1/article"))

@@ -46,7 +46,7 @@ test('Mac と Web が同じ記事を読み、変更を反対側から取得で�
   try {
     await library.execute({ operation: 'add', url: address });
     const [a, b] = library.state().snapshot.articles;
-    assert.equal(a.entry.content, '本文です');
+    assert.equal(a.entry.content, '<p>本文です</p>');
     const first = await library.execute({ operation: 'read', articleID: articleID(a), value: true, key: 'mac-1' });
     assert.equal(library.state(first.revision).snapshot, undefined);
     assert.equal(library.state().snapshot.articles[0].isRead, true);
@@ -86,10 +86,37 @@ test('再取得と再起動が、重複を作らず既読・保存を保持す�
 test('Atom の名前空間、相対リンク、本文を扱う', () => {
   const document = parseFeed('<a:feed xmlns:a="http://www.w3.org/2005/Atom" xml:base="/blog/">' +
     '<a:title>Folio</a:title><a:entry><a:id>atom-a</a:id><a:title>Atom</a:title><a:link href="a"/>' +
-    '<a:content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>本文</p></div></a:content>' +
+    '<a:content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p><strong>本文</strong></p></div></a:content>' +
     '</a:entry></a:feed>', 'https://example.org/feed.xml');
   assert.equal(document.entries[0].link, 'https://example.org/blog/a');
-  assert.equal(document.entries[0].content, '本文');
+  assert.match(document.entries[0].content, /<p><strong>本文<\/strong><\/p>/);
+  assert.equal(document.entries[0].contentBaseURL, 'https://example.org/blog/');
+});
+
+test('フィード更新で既存の記事を重複させずに画像と本文の書式を取得する', async () => {
+  let xml = feedXML;
+  const library = createLibrary(':memory:', { fetchFeed: async (url) => ({ url, ...parseFeed(xml, url) }) });
+  try {
+    await library.execute({ operation: 'add', url: address });
+    const [a] = library.state().snapshot.articles;
+    await library.execute({ operation: 'read', articleID: articleID(a), value: true });
+    await library.execute({ operation: 'save', articleID: articleID(a), value: true });
+    xml = `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>制作</title>
+      <item><guid>a</guid><title>記事 A</title>
+      <description><![CDATA[<p><img src="/photo.jpg"></p>記事の冒頭 […] ]]></description>
+      <content:encoded><![CDATA[<p><img src="/photo.jpg" alt="写真"></p><p><strong>記事の冒頭</strong>、本文</p>]]></content:encoded>
+      </item></channel></rss>`;
+    await library.execute({ operation: 'refresh' });
+    const updated = library.state().snapshot.articles.filter(({ entry }) => entry.id === 'a');
+    assert.equal(updated.length, 1);
+    assert.equal(updated[0].isRead, true);
+    assert.equal(updated[0].isSaved, true);
+    assert.equal(updated[0].entry.imageURL, 'https://example.org/photo.jpg');
+    assert.match(updated[0].entry.content, /<img src="\/photo.jpg" alt="写真">.*<strong>記事の冒頭<\/strong>/);
+    assert.equal(updated[0].entry.summary, '記事の冒頭 […]');
+  } finally {
+    library.close();
+  }
 });
 
 test('圧縮されたフィードと UTF-16 のバイト列を解釈できる', () => {

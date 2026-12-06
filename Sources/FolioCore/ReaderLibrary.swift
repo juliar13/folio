@@ -583,7 +583,10 @@ public final class ReaderLibrary {
                 updated.publishedAt = entry.publishedAt ?? previous.publishedAt
                 updated.imageURL = entry.imageURL ?? previous.imageURL
                 if entry.summary.isEmpty { updated.summary = previous.summary }
-                if entry.content.isEmpty { updated.content = previous.content }
+                if entry.content.isEmpty {
+                    updated.content = previous.content
+                    updated.contentBaseURL = previous.contentBaseURL
+                }
                 articles[index].entry = updated
             } else {
                 indices[article.id] = articles.count

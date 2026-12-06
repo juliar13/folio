@@ -148,10 +148,15 @@ struct ArticleReaderView: View {
     }
 
     private func articlePage(_ article: Article) -> some View {
-        let summary = ArticleBodyText.plainText(from: article.entry.summary)
         let content = ArticleBodyText.plainText(from: article.entry.content)
-        let showsSummary = !summary.isEmpty && summary != content
-        let body = ArticleBodyText.readerBlocks(from: article.entry.content, articleURL: article.websiteURL)
+        let summary = ArticleBodyText.readerExcerpt(article.entry.summary, body: content)
+        let body = ArticleBodyText.readerBlocks(from: article.entry.content, articleURL: article.websiteURL,
+                                                contentBaseURL: article.entry.contentBaseURL ?? article.websiteURL
+                                                    ?? subscription?.websiteURL ?? subscription?.url)
+        let hasInlineCover = body.contains { block in
+            guard case let .html(html) = block, let cover = article.entry.imageURL else { return false }
+            return html.images.contains(cover)
+        }
 
         return VStack(alignment: .leading, spacing: 0) {
             sourceLine(article)
@@ -170,7 +175,7 @@ struct ArticleReaderView: View {
                     .padding(.top, 18)
             }
 
-            if showsSummary {
+            if let summary {
                 Text(summary)
                     .font(.system(size: 15))
                     .foregroundStyle(palette.muted)
@@ -184,7 +189,9 @@ struct ArticleReaderView: View {
                     .padding(.top, 20)
             }
 
-            ReaderHeroImage(article: article)
+            if !hasInlineCover || article.localImage != nil {
+                ReaderHeroImage(article: article)
+            }
 
             if !body.isEmpty {
                 ReaderArticleBody(blocks: body, palette: palette)
@@ -365,6 +372,8 @@ private struct ReaderArticleBody: View {
                         .foregroundStyle(palette.ink)
                         .lineSpacing(7)
                         .fixedSize(horizontal: false, vertical: true)
+                case let .html(html):
+                    ReaderHTMLBody(html: html, palette: palette)
                 case let .xPost(post, fallback):
                     ReaderXPost(post: post, fallback: fallback, palette: palette)
                         .id(post.id)

@@ -112,6 +112,7 @@ export function createLibrary(filename, { fetchFeed = downloadFeed, now = Date.n
           updated[field] = previous[field] ?? entry[field];
         }
       }
+      if (!entry.content) updated.contentBaseURL = previous.contentBaseURL;
       writeArticle.run(feedID, entry.id, JSON.stringify(updated), now());
     }
   }

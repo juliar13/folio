@@ -162,10 +162,13 @@ private struct FeedProjection {
         let author = isAtom
             ? atomAuthor(node) ?? feedAuthor
             : node.child("creator", namespace: Self.dublinCoreNamespace)?.plainText ?? node.child("author")?.plainText
+        let contentBaseURL = contentNode?.baseURL ?? node.baseURL
         let imageURL = mediaImage(node) ?? enclosureImage(node, isAtom: isAtom)
-            ?? WebMarkup.image(in: content, baseURL: contentNode?.baseURL ?? node.baseURL)
+            ?? WebMarkup.image(in: content, baseURL: contentBaseURL)
+            ?? introduction.flatMap { WebMarkup.image(in: $0.markup, baseURL: $0.baseURL) }
         return FeedEntry(id: id, title: title, link: link, summary: summary, content: content,
-                         author: author, publishedAt: dateText.flatMap(dates.parse), imageURL: imageURL)
+                         author: author, publishedAt: dateText.flatMap(dates.parse), imageURL: imageURL,
+                         contentBaseURL: content.isEmpty ? nil : contentBaseURL)
     }
 
     private func atomLink(_ node: XMLTree.Node) -> URL? {
@@ -416,8 +419,15 @@ enum WebMarkup {
     }
 
     static func image(in html: String, baseURL: URL) -> URL? {
-        html.matches(of: /(?i)<img\b(?:[^'"<>]|"[^"]*"|'[^']*')*>/)
-            .lazy.compactMap { resolve(tagAttributes($0.output)["src"], relativeTo: baseURL) }.first
+        let visible = html.replacing(/(?is)<!--.*?-->|<(script|style|template|iframe|svg)\b[^>]*>.*?<\/\1\s*>/, with: "")
+        return visible.matches(of: /(?i)<img\b(?:[^'"<>]|"[^"]*"|'[^']*')*>/)
+            .lazy.compactMap { imageSource(tagAttributes($0.output), baseURL: baseURL) }.first
+    }
+
+    static func imageSource(_ attributes: [String: String], baseURL: URL?) -> URL? {
+        if attributes["width"] == "1" && attributes["height"] == "1" { return nil }
+        return ["data-src", "data-lazy-src", "src"].lazy
+            .compactMap { resolve(attributes[$0], relativeTo: baseURL) }.first
     }
 
     static func plainText(_ html: String) -> String {

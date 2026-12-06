@@ -7,6 +7,8 @@ import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import { SaxesParser } from 'saxes';
 
 const atom = 'http://www.w3.org/2005/Atom';
+const rssContent = 'http://purl.org/rss/1.0/modules/content/';
+const mediaRSS = 'http://search.yahoo.com/mrss/';
 const maximumBytes = 4 * 1024 * 1024;
 const blocked = new BlockList();
 for (const [ip, prefix] of [
@@ -98,19 +100,64 @@ const children = (node, name) => node?.parts.filter((part) => typeof part !== 's
 const child = (node, name) => children(node, name)[0];
 const raw = (node) => node?.parts.map((part) => typeof part === 'string' ? part : raw(part) + (['p', 'div', 'br', 'li'].includes(part.name) ? '\n' : '')).join('') ?? '';
 const attr = (node, key) => node?.attributes.get(key);
-const resolve = (node, value, base) => value ? webURL(value.trim(), (node?.base ?? []).reduce((previous, next) => webURL(next, previous) ?? previous, base)) : null;
+const baseURL = (node, base) => (node?.base ?? []).reduce((previous, next) => webURL(next, previous) ?? previous, base);
+const resolve = (node, value, base) => webURL(value, baseURL(node, base));
+
+const escapeText = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const escapeXML = (value) => escapeText(value).replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+function markup(node, escape) {
+  return node?.parts.map((part) => {
+    if (typeof part === 'string') return escape ? escapeText(part) : part;
+    const attributes = [...part.attributes].map(([name, value]) => ' ' + name + '="' + escapeXML(value) + '"').join('');
+    const opening = '<' + part.name + attributes + '>';
+    if (/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i.test(part.name)) return opening;
+    return opening + markup(part, true) + '</' + part.name + '>';
+  }).join('') ?? '';
+}
 
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+function decodeEntities(text) {
+  return text.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (original, name) => {
+    if (!name.startsWith('#')) return entities[name.toLowerCase()];
+    const code = name[1].toLowerCase() === 'x' ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : original;
+  });
+}
+
 function plainText(html) {
-  return html.replace(/<!--[^]*?-->|<(script|style)\b[^>]*>[^]*?<\/\1\s*>/gi, '')
+  return decodeEntities(html.replace(/<!--[^]*?-->|<(script|style)\b[^>]*>[^]*?<\/\1\s*>/gi, '')
     .replace(/<\/?(?:p|div|br|li|blockquote|h[1-6])\b[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (original, name) => {
-      if (!name.startsWith('#')) return entities[name.toLowerCase()];
-      const code = name[1].toLowerCase() === 'x' ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
-      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : original;
-    })
+    .replace(/<[^>]+>/g, ''))
     .replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function firstImage(html, base) {
+  const visible = html.replace(/<!--[^]*?-->|<(script|style|template|iframe|svg)\b[^>]*>[^]*?<\/\1\s*>/gi, '');
+  for (const [tag] of visible.matchAll(/<img\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
+    const attrs = tagAttributes(tag);
+    if (attrs.get('width') === '1' && attrs.get('height') === '1') continue;
+    const url = ['data-src', 'data-lazy-src', 'src'].map((key) => webURL(attrs.get(key), base)).find(Boolean);
+    if (url) return url;
+  }
+  return null;
+}
+
+function entryImage(item, base, isAtom) {
+  const isImage = (node, url) => attr(node, 'type')?.toLowerCase().startsWith('image/') ??
+    /\.(?:avif|gif|heic|jpe?g|png|svg|webp)$/i.test(new URL(url).pathname);
+  for (const group of [item, ...children(item, 'group').filter((node) => node.uri === mediaRSS)]) {
+    for (const node of children(group, 'thumbnail').concat(children(group, 'content'))) {
+      if (node.uri !== mediaRSS) continue;
+      const url = resolve(node, attr(node, 'url'), base);
+      if (url && (node.name === 'thumbnail' || attr(node, 'medium') === 'image' || isImage(node, url))) return url;
+    }
+  }
+  const enclosures = isAtom ? children(item, 'link').filter((node) => attr(node, 'rel') === 'enclosure') : children(item, 'enclosure');
+  for (const node of enclosures) {
+    const url = resolve(node, attr(node, isAtom ? 'href' : 'url'), base);
+    if (url && isImage(node, url)) return url;
+  }
+  return null;
 }
 
 function date(value) {
@@ -135,21 +182,35 @@ export function parseFeed(xml, url) {
   for (const item of children(isRDF ? root : channel, isAtom ? 'entry' : 'item')) {
     const title = plainText(raw(child(item, 'title'))) || 'タイトルなし';
     const entryLink = link(item, url, isAtom);
-    const summary = plainText(raw(child(item, isAtom ? 'summary' : 'description')));
-    const content = plainText(raw(child(item, isAtom ? 'content' : 'encoded'))) || summary;
+    const introduction = child(item, isAtom ? 'summary' : 'description');
+    const preferred = isAtom ? child(item, 'content') : children(item, 'encoded').find((node) => node.uri === rssContent);
+    const articleMarkup = (node) => markup(node, isAtom && (attr(node, 'type') ?? 'text') === 'text').trim();
+    const introductionMarkup = articleMarkup(introduction);
+    const summary = plainText(introductionMarkup);
+    const preferredMarkup = articleMarkup(preferred);
+    const content = preferredMarkup || introductionMarkup;
+    const contentBaseURL = baseURL(preferredMarkup ? preferred : introduction, url);
+    const imageURL = entryImage(item, url, isAtom) ?? firstImage(content, contentBaseURL) ??
+      firstImage(introductionMarkup, baseURL(introduction, url));
     const dateText = raw(child(item, 'published') ?? child(item, 'pubDate') ?? child(item, 'updated') ?? child(item, 'date'));
     const suppliedID = raw(child(item, isAtom ? 'id' : 'guid')).trim() || attr(item, 'rdf:about');
-    const id = suppliedID || entryLink || createHash('sha256').update([title, dateText, summary, content].join('\x1f')).digest('hex');
+    const id = suppliedID || entryLink || legacyEntryID(item, title, dateText, introduction, isAtom);
     if (seen.has(id)) continue;
     seen.add(id);
     const author = child(item, 'author');
     entries.push({
-      id, title, link: entryLink, summary, content: content.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+      id, title, link: entryLink, summary, content, contentBaseURL, imageURL,
       author: (raw(child(author, 'name') ?? author) || raw(child(item, 'creator'))).trim() || null,
       publishedAt: date(dateText)
     });
   }
   return { title: plainText(raw(child(channel, 'title'))) || new URL(url).hostname, websiteURL: link(channel, url, isAtom), entries };
+}
+
+function legacyEntryID(item, title, dateText, introduction, isAtom) {
+  const summary = plainText(raw(introduction));
+  const content = plainText(raw(child(item, isAtom ? 'content' : 'encoded'))) || summary;
+  return createHash('sha256').update([title, dateText, summary, content].join('\x1f')).digest('hex');
 }
 
 export function parseOPML(xml) {
@@ -170,7 +231,6 @@ export function parseOPML(xml) {
   return { subscriptions, folders };
 }
 
-const escapeXML = (value) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export function writeOPML(subscriptions, folders) {
   const groups = new Map(folders.map((folder) => [folder, []]));
   const outlines = [];
@@ -239,11 +299,14 @@ async function fetchDocument(address, signal) {
   return { body: decodeFeedDocument(resource.bytes, resource.headers), url: resource.url };
 }
 
+function tagAttributes(tag) {
+  return new Map([...tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/g)]
+    .map(([, name, a, b, c]) => [name.toLowerCase(), decodeEntities(a ?? b ?? c)]));
+}
+
 function headLinks(html) {
   const head = html.split(/<\/head\s*>|<body\b/i, 1)[0];
-  return [...head.matchAll(/<link\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)].map(([tag]) =>
-    new Map([...tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)]
-      .map(([, name, a, b, c]) => [name.toLowerCase(), a ?? b ?? c])));
+  return [...head.matchAll(/<link\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)].map(([tag]) => tagAttributes(tag));
 }
 
 function discoveredFeeds(html, base) {
