@@ -5,13 +5,58 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { createLibrary } from '../src/server/library.mjs';
-import { decodeFeedDocument, parseFeed } from '../src/server/feeds.mjs';
+import { articleImage, decodeFeedDocument, parseFeed } from '../src/server/feeds.mjs';
 import { createHandler, listenerConfigs } from '../src/server/http.mjs';
 
 const address = 'https://example.org/rss';
 const feedXML = '<rss version="2.0"><channel><title>制作</title><link>https://example.org/</link><item><guid>a</guid><title>記事 A</title><description><![CDATA[<p>本文です</p>]]></description></item><item><guid>b</guid><title>記事 B</title></item></channel></rss>';
 const fetchFeed = async (url) => ({ url, ...parseFeed(feedXML, url) });
 const articleID = (article) => article.subscriptionID.toUpperCase() + '/' + article.entry.id;
+
+test('配信元の画像指定を優先し、本文中の関連画像をカバーにしない', () => {
+  const page = 'https://news.example.org/articles/feature';
+  assert.equal(articleImage(`<head>
+    <!-- <meta property="og:image" content="/comment.jpg"> -->
+    <script>const example = '<body><meta property="og:image" content="/example.jpg">';</script>
+    <meta name="twitter:image:src" content="/alternate.jpg">
+    <meta content="../photo.jpg?w=900&amp;q=90" property="OG:IMAGE">
+    </head><body><img src="/ad.jpg"></body>`, page), 'https://news.example.org/photo.jpg?w=900&q=90');
+  assert.equal(articleImage(`<head><meta property="og:image" content="data:image/png,invalid">
+    <meta name="twitter:image" content="//img.example.org/photo.jpg"></head>`, page), 'https://img.example.org/photo.jpg');
+  assert.equal(articleImage('<body><meta property="og:image" content="/related.jpg"></body>', page), null);
+});
+
+test('認証済みの端末が保存済み記事の代表画像を取得できる', async (t) => {
+  const original = 'https://example.org/articles/feature';
+  const photo = 'https://example.org/photos/feature.jpg';
+  const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
+    url, title: '配信元', websiteURL: 'https://example.org/', entries: [
+      { id: 'old / feature', title: '抜粋の記事', content: '配信元の抜粋', link: original },
+      { id: 'with-photo', title: '写真付き', content: 'すでに写真あり', link: original, imageURL: photo }
+    ]
+  }) });
+  t.after(() => library.close());
+  const { snapshot } = await library.execute({ operation: 'add', url: address });
+  const requests = [];
+  const handler = createHandler({
+    library, token: 'fixture-token', hosts: ['127.0.0.1:8787'], networks: ['127.0.0.1/32'],
+    loadArticleImage: async (url) => {
+      requests.push(url);
+      return photo;
+    }
+  });
+  const get = (id, authorized = true) => handler({
+    method: 'GET', path: '/api/article-image?' + new URLSearchParams({ id }), address: '127.0.0.1',
+    headers: { host: '127.0.0.1:8787', authorization: authorized ? 'Bearer fixture-token' : undefined }
+  });
+  const [excerpt, withPhoto] = snapshot.articles;
+  assert.equal((await get(articleID(excerpt), false)).status, 401);
+  assert.equal((await get(articleID(excerpt) + '/unknown')).status, 404);
+  assert.deepEqual((await get(articleID(withPhoto))).body, { imageURL: photo });
+  assert.deepEqual((await get(articleID(excerpt))).body, { imageURL: photo });
+  assert.deepEqual(requests, [original]);
+  assert.deepEqual(library.state().snapshot, snapshot);
+});
 
 test('購読先のファビコンを認証済みの画面に返し、フィードごとにキャッシュする', async () => {
   const library = createLibrary(':memory:', { fetchFeed });

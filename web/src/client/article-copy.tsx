@@ -1,5 +1,5 @@
-import { createElement, type ReactNode } from 'react';
-import type { Article } from './library';
+import { createElement, useEffect, useState, type ReactNode } from 'react';
+import { loadArticlePreview, type Article } from './library';
 
 const elements = new Set([
   'a', 'b', 'blockquote', 'br', 'caption', 'code', 'dd', 'del', 'div', 'dl', 'dt', 'em', 'figcaption', 'figure',
@@ -34,9 +34,9 @@ function webAddress(value: string | null | undefined, base?: string) {
   }
 }
 
-export function ArticleCopy({ entry }: { entry: Article['entry'] }) {
+export function ArticleCopy({ entry, previewID }: { entry: Article['entry']; previewID?: string }) {
   const base = entry.contentBaseURL ?? entry.link;
-  const cover = webAddress(entry.imageURL);
+  const feedCover = webAddress(entry.imageURL);
   const images = new Set<string>();
 
   function render(node: Node, key: string): ReactNode {
@@ -65,6 +65,19 @@ export function ArticleCopy({ entry }: { entry: Article['entry'] }) {
   const content = rich
     ? Array.from(fragment.childNodes, (node, index) => render(node, String(index)))
     : fragment.textContent;
+  const previewPage = previewID && !feedCover && !images.size ? webAddress(entry.link) : undefined;
+  const [preview, setPreview] = useState<{ page: string; image: string }>();
+  useEffect(() => {
+    if (!previewPage || !previewID) return;
+    const controller = new AbortController();
+    void loadArticlePreview(previewID, controller.signal).then(({ imageURL }) => {
+      const image = webAddress(imageURL);
+      if (image && !controller.signal.aborted) setPreview({ page: previewPage, image });
+    }).catch(() => { /* The feed excerpt is already displayed. */ });
+    return () => controller.abort();
+  }, [previewID, previewPage]);
+  const cover = feedCover ?? (previewPage && preview?.page === previewPage ? preview.image : undefined);
+
   return <div className={'article-copy' + (rich ? ' rich' : '')}>
     {cover && !images.has(cover) && <img src={cover} alt="記事のカバー画像" />}
     {images.size > 0 || fragment.textContent?.trim() ? content : entry.summary}

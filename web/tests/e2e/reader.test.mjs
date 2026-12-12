@@ -139,12 +139,12 @@ test('PC とスマホで記事を読み、停止時はエラーになり、復�
   }
 });
 
-async function mobileReader(t, entries) {
+async function mobileReader(t, entries, serverOptions = {}) {
   const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
     url, title: '制作ノート', websiteURL: url, entries
   }) });
   const hosts = [];
-  const server = createHTTPServer({ ...options, library, hosts });
+  const server = createHTTPServer({ ...options, ...serverOptions, library, hosts });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -183,6 +183,29 @@ test('本文内の写真と太字を表示し、同じカバー画像は繰り�
   assert.equal(await copy.locator('strong').innerText(), '記事の冒頭');
   assert.equal(await copy.getByRole('link', { name: '関連情報' }).getAttribute('href'), 'https://example.org/related');
   assert.doesNotMatch(await copy.innerText(), /配信元スクリプト/);
+});
+
+test('抜粋だけの保存済み記事にも元記事の写真を表示する', async (t) => {
+  const original = 'https://example.org/articles/feature';
+  const photo = 'https://example.org/feature.png';
+  const { page } = await mobileReader(t, [{
+    id: 'excerpt', title: '抜粋の記事', link: original, content: '配信元の抜粋', summary: '配信元の抜粋'
+  }], {
+    loadArticleImage: async (address) => {
+      assert.equal(address, original);
+      return photo;
+    }
+  });
+  await page.route(photo, (route) => route.fulfill({ contentType: 'image/png', body: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW2QAAAAASUVORK5CYII=', 'base64'
+  ) }));
+  await page.getByRole('button', { name: /抜粋の記事/ }).click();
+  const copy = page.locator('.article-copy');
+  const image = copy.getByRole('img', { name: '記事のカバー画像' });
+  await image.waitFor({ timeout: 2_000 });
+  await image.evaluate((element) => element.decode());
+  assert.equal(await copy.locator('img').count(), 1);
+  assert.equal(await copy.innerText(), '配信元の抜粋');
 });
 
 test('スマホの左スワイプで右上の角からページがめくれる', async (t) => {

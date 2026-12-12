@@ -254,6 +254,11 @@ export function createLibrary(filename, { fetchFeed = downloadFeed, now = Date.n
   return {
     state, execute,
     feedSite: (id) => feedSite.get(id)?.address,
+    articleEntry(id) {
+      if (typeof id !== 'string' || id[36] !== '/') return null;
+      const article = getArticle.get(...parts(id));
+      return article ? JSON.parse(article.entry) : null;
+    },
     exportOPML: () => writeOPML(feeds.all(), folders.all().map(({ name }) => name)),
     close() {
       if (refreshing) return refreshing.finally(() => db.close());

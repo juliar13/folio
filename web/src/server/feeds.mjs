@@ -304,9 +304,39 @@ function tagAttributes(tag) {
     .map(([, name, a, b, c]) => [name.toLowerCase(), decodeEntities(a ?? b ?? c)]));
 }
 
+function headMarkup(html) {
+  return html.replace(/<!--[^]*?-->|<(script|style|template)\b[^>]*>[^]*?<\/\1\s*>/gi, '')
+    .split(/<\/head\s*>|<body\b/i, 1)[0];
+}
+
 function headLinks(html) {
-  const head = html.split(/<\/head\s*>|<body\b/i, 1)[0];
-  return [...head.matchAll(/<link\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)].map(([tag]) => tagAttributes(tag));
+  return [...headMarkup(html).matchAll(/<link\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)].map(([tag]) => tagAttributes(tag));
+}
+
+export function articleImage(html, base) {
+  const metadata = [...headMarkup(html).matchAll(/<meta\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)]
+    .map(([tag]) => tagAttributes(tag));
+  for (const name of ['og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'twitter:image:src']) {
+    for (const attrs of metadata) {
+      if ((attrs.get('property') ?? attrs.get('name'))?.trim().toLowerCase() !== name) continue;
+      const url = webURL(attrs.get('content'), base);
+      if (url) return url;
+    }
+  }
+  return null;
+}
+
+export async function fetchArticleImage(address) {
+  try {
+    const url = webURL(address);
+    if (!url) return null;
+    const signal = AbortSignal.timeout(5_000);
+    const result = await fetchResource(url, signal, 'text/html, application/xhtml+xml');
+    if (!/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(result.headers['content-type'] ?? '')) return null;
+    return articleImage(decodeFeedDocument(result.bytes, result.headers), result.url);
+  } catch {
+    return null;
+  }
 }
 
 function discoveredFeeds(html, base) {

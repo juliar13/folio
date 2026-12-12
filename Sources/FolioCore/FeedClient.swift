@@ -404,9 +404,7 @@ enum WebMarkup {
 
     private static func headLinks(in html: String, baseURL: URL)
         -> [(url: URL, relations: [Substring], type: String?)] {
-        let html = html.replacing(/(?is)<!--.*?-->|<(script|style)\b[^>]*>.*?<\/\1\s*>/, with: "")
-        let headEnd = html.firstMatch(of: /(?i)<\/head\s*>|<body\b/)?.range.lowerBound ?? html.endIndex
-        let tags = html[..<headEnd].matches(of: /(?i)<(?:base|link)\b(?:[^'"<>]|"[^"]*"|'[^']*')*>/).map(\.output)
+        let tags = headMarkup(html).matches(of: /(?i)<(?:base|link)\b(?:[^'"<>]|"[^"]*"|'[^']*')*>/).map(\.output)
         let override = tags.filter { $0.lowercased().hasPrefix("<base") }
             .lazy.compactMap { resolve(tagAttributes($0)["href"], relativeTo: baseURL) }.first
         return tags.compactMap { tag in
@@ -416,6 +414,28 @@ enum WebMarkup {
             let relations = attributes["rel"]?.lowercased().split(whereSeparator: \.isWhitespace) ?? []
             return (url, relations, attributes["type"])
         }
+    }
+
+    private static func headMarkup(_ html: String) -> Substring {
+        let html = html.replacing(/(?is)<!--.*?-->|<(script|style|template)\b[^>]*>.*?<\/\1\s*>/, with: "")
+        let end = html.firstMatch(of: /(?i)<\/head\s*>|<body\b/)?.range.lowerBound ?? html.endIndex
+        return html[..<end]
+    }
+
+    static func articleImage(in html: String, baseURL: URL) -> URL? {
+        let metadata = headMarkup(html).matches(of: /(?i)<meta\b(?:[^'"<>]|"[^"]*"|'[^']*')*>/)
+            .map { tagAttributes($0.output) }
+        let names = ["og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src"]
+        for name in names {
+            for attributes in metadata {
+                let key = attributes["property"] ?? attributes["name"]
+                guard key?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name,
+                      let url = resolve(attributes["content"], relativeTo: baseURL),
+                      url.user == nil, url.password == nil else { continue }
+                return url
+            }
+        }
+        return nil
     }
 
     static func image(in html: String, baseURL: URL) -> URL? {

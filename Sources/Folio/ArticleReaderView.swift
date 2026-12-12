@@ -153,10 +153,11 @@ struct ArticleReaderView: View {
         let body = ArticleBodyText.readerBlocks(from: article.entry.content, articleURL: article.websiteURL,
                                                 contentBaseURL: article.entry.contentBaseURL ?? article.websiteURL
                                                     ?? subscription?.websiteURL ?? subscription?.url)
-        let hasInlineCover = body.contains { block in
-            guard case let .html(html) = block, let cover = article.entry.imageURL else { return false }
-            return html.images.contains(cover)
-        }
+        let inlineImages = Set(body.flatMap { block -> [URL] in
+            guard case let .html(html) = block else { return [] }
+            return Array(html.images)
+        })
+        let hasInlineCover = article.entry.imageURL.map { inlineImages.contains($0) } ?? false
 
         return VStack(alignment: .leading, spacing: 0) {
             sourceLine(article)
@@ -190,7 +191,7 @@ struct ArticleReaderView: View {
             }
 
             if !hasInlineCover || article.localImage != nil {
-                ReaderHeroImage(article: article)
+                ReaderHeroImage(article: article, hasInlineImages: !inlineImages.isEmpty)
             }
 
             if !body.isEmpty {
@@ -385,20 +386,41 @@ private struct ReaderArticleBody: View {
 
 private struct ReaderHeroImage: View {
     let article: Article
+    let hasInlineImages: Bool
+    @State private var preview: (page: URL, image: URL)?
+
+    private var previewPage: URL? {
+        guard article.localImage == nil, article.entry.imageURL == nil, !hasInlineImages else { return nil }
+        return article.websiteURL
+    }
 
     var body: some View {
-        if let file = article.localImage,
-           let location = Bundle.module.url(forResource: file, withExtension: nil),
-           let image = NSImage(contentsOf: location) {
-            framedImage(Image(nsImage: image))
-                .accessibilityLabel("記事のカバー画像")
-        } else if let url = article.entry.imageURL, url.host != nil, url.scheme?.lowercased() == "https" {
-            AsyncImage(url: url) { phase in
-                if let image = phase.image {
-                    framedImage(image)
-                        .accessibilityLabel("記事のカバー画像")
+        let page = previewPage
+        let remoteImage = article.entry.imageURL ?? (page == preview?.page ? preview?.image : nil)
+        VStack(spacing: 0) {
+            if let file = article.localImage,
+               let location = Bundle.module.url(forResource: file, withExtension: nil),
+               let image = NSImage(contentsOf: location) {
+                framedImage(Image(nsImage: image))
+                    .accessibilityLabel("記事のカバー画像")
+            } else if let url = remoteImage, url.host != nil, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                      url.user == nil, url.password == nil {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .padding(.top, 25)
+                            .accessibilityLabel("記事のカバー画像")
+                    }
                 }
             }
+        }
+        .task(id: page) {
+            guard let page, let image = await ArticlePreviewClient.shared.imageURL(for: page),
+                  !Task.isCancelled else { return }
+            preview = (page, image)
         }
     }
 

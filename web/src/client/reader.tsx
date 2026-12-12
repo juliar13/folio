@@ -211,7 +211,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
       action={() => select(item)} icon={<FeedMark feed={feed} />} />;
   }
 
-  function renderArticle(article: Article) {
+  function renderArticle(article: Article, isPreview = false) {
     return <article>
       <div className="reader-toolbar">
         <button className="mobile-only text-button back" onClick={() => setMode('list')}>‹ 記事一覧に戻る</button>
@@ -222,7 +222,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
         <time>{fullDate.format(articleDate(article))}</time></div>
       <h1>{article.entry.title}</h1>
       {article.entry.author && <p className="byline">{article.entry.author}</p>}
-      <ArticleCopy entry={article.entry} />
+      <ArticleCopy key={articleID(article)} entry={article.entry} previewID={isPreview ? undefined : articleID(article)} />
       {article.entry.link && <a className="original-link" href={article.entry.link} target="_blank" rel="noopener noreferrer">元の記事を開く ↗</a>}
     </article>;
   }
@@ -309,7 +309,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
         <div className="reader-empty"><FolioMark /><strong>記事を選択</strong><span>一覧から読みたい記事を選んでください。</span></div>}
     </section>
     {isMobile && <>
-      {preview && <div className="reader pane" data-screen="preview" inert aria-hidden="true">{renderArticle(preview)}</div>}
+      {preview && <div className="reader pane" data-screen="preview" inert aria-hidden="true">{renderArticle(preview, true)}</div>}
       <div className="page-fold" aria-hidden="true" hidden />
     </>}
     {dialog && <LibraryDialog dialog={dialog} snapshot={snapshot} library={library} close={() => setDialog(null)}

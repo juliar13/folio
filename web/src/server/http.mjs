@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { BlockList, isIPv4 } from 'node:net';
 import Fastify from 'fastify';
-import { fetchFavicon } from './feeds.mjs';
+import { fetchArticleImage, fetchFavicon } from './feeds.mjs';
 import { RequestError } from './library.mjs';
 
 const limit = 5 * 1024 * 1024;
@@ -44,7 +44,10 @@ export function listenerConfigs({ host = '127.0.0.1', network, port, secure = fa
   return host === loopback ? [local] : [local, config(host, [host], network)];
 }
 
-export function createHandler({ library, token, hosts, networks, secure = false, staticRoot, logError = () => {}, loadIcon = fetchFavicon }) {
+export function createHandler({
+  library, token, hosts, networks, secure = false, staticRoot, logError = () => {},
+  loadIcon = fetchFavicon, loadArticleImage = fetchArticleImage
+}) {
   const icons = new Map();
   const allowed = new BlockList();
   for (const network of networks) {
@@ -89,6 +92,12 @@ export function createHandler({ library, token, hosts, networks, secure = false,
       if (method === 'GET' && url.pathname === '/api/library') {
         const revision = url.searchParams.get('revision');
         return make(200, library.state(revision !== null && /^\d+$/.test(revision) ? Number(revision) : undefined));
+      }
+      if (method === 'GET' && url.pathname === '/api/article-image') {
+        const entry = library.articleEntry(url.searchParams.get('id'));
+        if (!entry) return problem(404, '記事が見つかりません。');
+        const imageURL = entry.imageURL || (entry.link ? await loadArticleImage(entry.link) : null);
+        return make(200, { imageURL });
       }
       const iconRoute = /^\/api\/feeds\/([\da-f-]{36})\/icon$/i.exec(url.pathname);
       if (method === 'GET' && iconRoute) {

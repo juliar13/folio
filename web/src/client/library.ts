@@ -62,12 +62,13 @@ class APIError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-async function api<T>(path: string, body?: object, timeout = 4_000): Promise<T> {
+async function api<T>(path: string, body?: object, timeout = 4_000, signal?: AbortSignal): Promise<T> {
+  const deadline = AbortSignal.timeout(timeout);
   const response = await fetch('/api/' + path, {
     method: body ? 'POST' : 'GET',
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(timeout),
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     cache: 'no-store'
   });
   if (!response.ok) {
@@ -75,6 +76,10 @@ async function api<T>(path: string, body?: object, timeout = 4_000): Promise<T> 
     throw new APIError(response.status, error?.error ?? '共通サーバーが操作を受け付けませんでした。');
   }
   return response.json();
+}
+
+export function loadArticlePreview(id: string, signal: AbortSignal) {
+  return api<{ imageURL: string | null }>('article-image?' + new URLSearchParams({ id }), undefined, 6_000, signal);
 }
 
 export function useLibrary() {
