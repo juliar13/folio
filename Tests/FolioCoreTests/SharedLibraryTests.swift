@@ -4,6 +4,15 @@ import Testing
 
 @MainActor
 struct SharedLibraryTests {
+    @Test(arguments: [nil, "", "  \n"] as [String?])
+    func missingKeyDoesNotAttemptAConnectionOrReportARejectedKey(key: String?) async throws {
+        let endpoint = try #require(SharedLibraryClient.endpoint("http://127.0.0.1:1"))
+        let reader = ReaderLibrary(shared: SharedLibraryClient(endpoint: endpoint, key: key))
+        await reader.syncSharedLibrary()
+        #expect(reader.sharedConnection == .unavailable("保存した接続キーを読み込めません。接続設定で再入力してください。"))
+        #expect(!reader.canBrowse)
+    }
+
     @Test func savesToServerBeforeChangingReadStateAndReloadsChangesFromWeb() async throws {
         let server = SharedServerFixture()
         let reader = ReaderLibrary(shared: server)
@@ -41,13 +50,6 @@ struct SharedLibraryTests {
         #expect(SharedLibraryClient.endpoint("http://192.168.0.4:8787/") != nil)
         #expect(SharedLibraryClient.endpoint("https://example.com") == nil)
         #expect(SharedLibraryClient.endpoint("http://192.168.0.4:8787/bad") == nil)
-    }
-
-    @Test func promptsForAConnectionKeyWhenOnlyTheLegacyAddressIsAvailable() async throws {
-        let endpoint = try #require(SharedLibraryClient.endpoint("http://127.0.0.1:1"))
-        let reader = ReaderLibrary(shared: SharedLibraryClient(endpoint: endpoint, key: ""))
-        await reader.syncSharedLibrary()
-        #expect(reader.sharedConnection == .unavailable("「設定」の「共通サーバー」で接続キーを確認してください。"))
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FOLIO_TEST_SERVER"] != nil))

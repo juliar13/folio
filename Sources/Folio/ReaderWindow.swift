@@ -158,7 +158,9 @@ struct ReaderWindow: View {
             ContentUnavailableView {
                 Label(message, systemImage: "externaldrive.badge.exclamationmark")
             } description: {
-                Text("Mac のサーバーの起動と LAN の接続を確認してください。")
+                if message == SharedLibraryError.unavailable.errorDescription {
+                    Text("Mac のサーバーの起動と LAN の接続を確認してください。")
+                }
             } actions: {
                 Button("再接続") { Task { await library.syncSharedLibrary() } }
                 Button("接続設定") { openSettings() }

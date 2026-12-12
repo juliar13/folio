@@ -18,7 +18,8 @@ struct FolioApp: App {
 
     init() {
         let connection = Self.sharedPreferences.load(
-            legacyAddress: UserDefaults.standard.string(forKey: SharedLibraryPreferences.legacyAddressKey)
+            legacyAddress: UserDefaults.standard.string(forKey: SharedLibraryPreferences.legacyAddressKey),
+            legacyUseServerKey: UserDefaults.standard.object(forKey: SharedLibraryPreferences.legacySourceKey) as? Bool
         )
         _library = State(initialValue: Self.initialLibrary(connection))
         _sharedAddress = State(initialValue: connection?.endpoint.absoluteString ?? "")
@@ -100,6 +101,8 @@ struct FolioApp: App {
     private func connect(_ endpoint: URL, key: String) throws {
         do {
             try Self.sharedPreferences.save(endpoint, key: key)
+        } catch let error as SharedLibraryError {
+            throw error
         } catch {
             throw SharedLibraryError.rejected("共通サーバーの接続設定を保存できませんでした。")
         }
