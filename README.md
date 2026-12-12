@@ -83,3 +83,9 @@ npm --prefix web run test:browser
 FOLIO_BROWSER=webkit npm --prefix web run test:browser
 npm --prefix web run test:swift-api
 ```
+
+### GitHub Actions の実行環境
+
+実行環境は [test.yml](.github/workflows/test.yml) で指定します。Mac の通常テストは macOS 26 と Xcode 26.6 を使います。macOS 15 と Xcode 16.4 でもアプリをビルドし、Swift 6.1.2 で発生した設定画面のコンパイルエラーの再発を検出します。Xcode を更新するときは [GitHub のランナー一覧](https://github.com/actions/runner-images#available-images) から対象イメージの収録版を確認し、`runs-on` と `DEVELOPER_DIR` を合わせて見直してください。
+
+Web のテストは Ubuntu 24.04 上で、`npm ci` が `web/package-lock.json` から復元した Playwright を使います。Ubuntu または Playwright の更新時は、PR 上で Chromium と WebKit のインストールと両方の操作テストが通ることを確認してください。

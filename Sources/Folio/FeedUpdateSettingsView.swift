@@ -11,7 +11,8 @@ struct FeedUpdateSettingsView: View {
             Section {
                 Toggle("更新された記事を新着として扱わない", isOn: Binding(
                     get: { library.snapshot.ignoreUpdatedArticles },
-                    set: save
+                    // Passing the method directly crashes Swift 6.1.2 during IR generation.
+                    set: { value in save(value) }
                 ))
                 .disabled(isSaving || !library.canBrowse)
                 .accessibilityIdentifier("feed-updates.ignore-updated-articles")
