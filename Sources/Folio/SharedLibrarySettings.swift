@@ -1,40 +1,5 @@
 import FolioCore
-import Security
 import SwiftUI
-
-enum SharedLibraryPreferences {
-    static let addressKey = "FolioSharedLibraryAddress"
-
-    private static var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "dev.folio.reader.shared",
-            kSecAttrAccount as String: "connection-key"
-        ]
-    }
-
-    static func readKey() -> String? {
-        var request = query
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    static func saveKey(_ key: String) throws {
-        let data = Data(key.utf8)
-        let attributes = [kSecValueData as String: data]
-        let update = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        let status = update == errSecItemNotFound
-            ? SecItemAdd(query.merging(attributes) { _, value in value } as CFDictionary, nil)
-            : update
-        guard status == errSecSuccess else {
-            throw SharedLibraryError.rejected("接続キーをキーチェーンに保存できませんでした。")
-        }
-    }
-}
 
 struct SharedLibrarySettings: View {
     let library: ReaderLibrary

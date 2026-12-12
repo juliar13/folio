@@ -10,6 +10,7 @@ export interface Feed {
 export interface Article {
   subscriptionID: string;
   receivedAt: number;
+  originalListDate?: number | null;
   isRead: boolean;
   isSaved: boolean;
   entry: {
@@ -30,6 +31,7 @@ export interface Snapshot {
   subscriptions: Feed[];
   articles: Article[];
   lastRefresh?: number;
+  ignoreUpdatedArticles?: boolean;
 }
 
 interface Update {

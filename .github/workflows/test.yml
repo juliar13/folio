@@ -9,11 +9,18 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Show Mac toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -24,8 +31,21 @@ jobs:
       - run: npm --prefix web ci
       - run: npm --prefix web run test:swift-api
 
+  # Swift 6.1.2 previously crashed during IR generation for the feed update toggle.
+  mac-compatibility:
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - run: swift build --product Folio
+
   web:
-    runs-on: ubuntu-latest
+    # Check both browser downloads against the locked Playwright before changing Ubuntu.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -39,8 +59,15 @@ jobs:
       - run: npm --prefix web run typecheck
       - run: npm --prefix web test
       - run: npm --prefix web run build
-      - run: npm --prefix web exec -- playwright install --with-deps chromium webkit
-      - run: npm --prefix web run test:browser
-      - run: npm --prefix web run test:browser
+      - name: Install Chromium and WebKit with the locked Playwright
+        working-directory: web
+        run: |
+          cat /etc/os-release
+          ./node_modules/.bin/playwright --version
+          ./node_modules/.bin/playwright install --with-deps chromium webkit
+      - name: Test in Chromium
+        run: npm --prefix web run test:browser
+      - name: Test in WebKit
+        run: npm --prefix web run test:browser
         env:
           FOLIO_BROWSER: webkit

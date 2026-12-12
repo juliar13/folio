@@ -6,12 +6,13 @@ import { createLibrary } from '../../src/server/library.mjs';
 
 const host = '127.0.0.1';
 const token = 'fixture-only-token';
+// Linux WebKit validates the IDAT checksum when decoding this 1×1 PNG.
+const pixelPNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64'
+);
 const options = {
   token, networks: ['127.0.0.1/32'], staticRoot: new URL('../../dist/', import.meta.url),
-  loadIcon: async () => ({
-    type: 'image/png',
-    bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW2QAAAAASUVORK5CYII=', 'base64')
-  })
+  loadIcon: async () => ({ type: 'image/png', bytes: pixelPNG })
 };
 
 const engine = process.env.FOLIO_BROWSER === 'webkit' ? webkit : chromium;
@@ -59,6 +60,47 @@ async function touchGesture(page) {
     }
   };
 }
+
+test('Web で共通の設定を反映し、更新された記事を最初の日付で並べ替える', async () => {
+  const today = new Date().setHours(0, 0, 0, 0);
+  const yesterday = new Date(today).setDate(new Date(today).getDate() - 1);
+  let revised = false;
+  const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
+    url, title: '制作', websiteURL: url, entries: [
+      { id: 'a', title: revised ? '改訂記事' : '元の記事', summary: '', content: '',
+        publishedAt: revised ? today + 1000 : yesterday },
+      { id: 'b', title: '新着記事', summary: '', content: '', publishedAt: today }
+    ]
+  }) });
+  const hosts = [];
+  const server = createHTTPServer({ ...options, library, hosts });
+  const browser = await engine.launch();
+  try {
+    await library.execute({ operation: 'add', url: 'https://example.org/rss' });
+    revised = true;
+    await library.execute({ operation: 'refresh' });
+    const base = await server.listen({ host, port: 0 });
+    hosts.push(new URL(base).host);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    await signIn(page, base);
+    const rows = page.locator('.article-row strong');
+    await rows.first().filter({ hasText: '改訂記事' }).waitFor();
+    const todayButton = page.getByRole('navigation', { name: '購読先' }).getByRole('button', { name: /^今日/ });
+    await todayButton.click();
+    assert.deepEqual(await rows.allTextContents(), ['改訂記事', '新着記事']);
+
+    await library.execute({ operation: 'setIgnoreUpdatedArticles', value: true });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await rows.filter({ hasText: '改訂記事' }).waitFor({ state: 'hidden' });
+    assert.deepEqual(await rows.allTextContents(), ['新着記事']);
+    await page.getByRole('navigation', { name: '購読先' }).getByRole('button', { name: /^すべての記事/ }).click();
+    assert.deepEqual(await rows.allTextContents(), ['新着記事', '改訂記事']);
+  } finally {
+    await browser.close();
+    await server.close();
+    library.close();
+  }
+});
 
 test('PC とスマホで記事を読み、停止時はエラーになり、復帰時は状態を再取得する', async () => {
   const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
@@ -170,9 +212,7 @@ test('本文内の写真と太字を表示し、同じカバー画像は繰り�
       <img src="javascript:void(0)" alt="無効な画像">
       <script>配信元スクリプト</script>`
   }]);
-  await page.route(photo, (route) => route.fulfill({
-    contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW2QAAAAASUVORK5CYII=', 'base64')
-  }));
+  await page.route(photo, (route) => route.fulfill({ contentType: 'image/png', body: pixelPNG }));
   await page.getByRole('button', { name: /写真の記事/ }).click();
   const copy = page.locator('.article-copy');
   const image = copy.getByRole('img', { name: '本文の写真' });
@@ -196,9 +236,7 @@ test('抜粋だけの保存済み記事にも元記事の写真を表示する',
       return photo;
     }
   });
-  await page.route(photo, (route) => route.fulfill({ contentType: 'image/png', body: Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW2QAAAAASUVORK5CYII=', 'base64'
-  ) }));
+  await page.route(photo, (route) => route.fulfill({ contentType: 'image/png', body: pixelPNG }));
   await page.getByRole('button', { name: /抜粋の記事/ }).click();
   const copy = page.locator('.article-copy');
   const image = copy.getByRole('img', { name: '記事のカバー画像' });
@@ -206,6 +244,27 @@ test('抜粋だけの保存済み記事にも元記事の写真を表示する',
   await image.evaluate((element) => element.decode());
   assert.equal(await copy.locator('img').count(), 1);
   assert.equal(await copy.innerText(), '配信元の抜粋');
+});
+
+test('スマホの検索欄でスワイプしても一覧に留まり、検索結果を開ける', async (t) => {
+  const { page, touch } = await mobileReader(t, [
+    { id: 'a', title: '記事 A', content: '本文 A', summary: '' },
+    { id: 'b', title: '記事 B', content: '本文 B', summary: '' }
+  ]);
+  const search = page.getByRole('textbox', { name: '記事を検索' });
+  const box = await search.boundingBox();
+  const x = Math.round(box.x + box.width / 2);
+  const y = Math.round(box.y + box.height / 2);
+  await touch.start(x, y, search);
+  for (const dx of [40, 75, 98, 108, 110]) await touch.move(x + dx, y);
+  assert.equal(await page.locator('.sidebar').evaluate((pane) => getComputedStyle(pane).visibility), 'hidden');
+  await touch.end();
+  assert.equal(await page.locator('.workspace').getAttribute('data-page'), 'list');
+
+  await search.fill('記事 A');
+  await page.getByRole('button', { name: /記事 B/ }).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: /記事 A/ }).tap();
+  await page.getByRole('heading', { name: '記事 A' }).waitFor();
 });
 
 test('スマホの左スワイプで右上の角からページがめくれる', async (t) => {
@@ -249,35 +308,33 @@ test('スマホの左スワイプで右上の角からページがめくれる',
   await touch.swipe(300, 400, 80, 400);
   await waitForPage('list');
 
-  const search = page.getByRole('textbox', { name: '記事を検索' });
-  const searchBox = await search.boundingBox();
-  const searchX = Math.round(searchBox.x + searchBox.width / 2);
-  const searchY = Math.round(searchBox.y + searchBox.height / 2);
-  await touch.start(searchX, searchY, search);
-  await touch.move(searchX + 110, searchY);
-  assert.equal(await page.locator('.sidebar').evaluate((pane) => getComputedStyle(pane).visibility), 'hidden');
-  await touch.end();
-  assert.equal(await currentPage(), 'list');
   await page.getByRole('button', { name: /記事 A/ }).tap();
   await article.waitFor();
 
   if (engine === chromium) {
+    // A fling can keep scrolling after touchend. Finish it before switching panes.
+    await page.locator('.reader').evaluate((pane) => {
+      pane.addEventListener('scrollend', () => { pane.dataset.scrollEnded = 'true'; }, { once: true });
+    });
     await touch.start(175, 650);
-    await touch.move(178, 520);
-    await touch.move(180, 320);
+    // Slow down before lifting the finger, rather than flinging the last 200px in one frame.
+    for (const y of [560, 470, 400, 355, 330, 322, 320]) await touch.move(180, y);
     await touch.end();
-    await page.waitForFunction(() => document.querySelector('.reader').scrollTop > 100);
+    await page.locator('.reader[data-scroll-ended]').waitFor();
   } else {
     await page.locator('.reader').evaluate((pane) => pane.scrollTop = 250);
     await touch.swipe(175, 650, 180, 320);
   }
   assert.equal(await currentPage(), 'reader');
+  const scrollTop = () => page.locator('.reader').evaluate((pane) => pane.scrollTop);
+  const position = await scrollTop();
+  assert.ok(position > 100);
   await page.getByRole('button', { name: '記事一覧に戻る' }).dispatchEvent('click');
   await waitForPage('list');
   await touch.swipe(300, 400, 70, 400);
   await waitForPage('reader');
   await article.waitFor();
-  assert.ok(await page.locator('.reader').evaluate((pane) => pane.scrollTop > 100));
+  assert.ok(Math.abs(await scrollTop() - position) < 1, '記事に戻ったときにスクロール位置が変わりました');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForFunction(() => matchMedia('(prefers-reduced-motion: reduce)').matches, undefined, { timeout: 2_000 });

@@ -6,17 +6,28 @@ import SwiftUI
 struct FolioApp: App {
     private static let libraryDirectory = URL.applicationSupportDirectory
         .appending(path: "Folio", directoryHint: .isDirectory)
+    private static let sharedPreferences = SharedLibraryPreferences(
+        directory: libraryDirectory.appending(path: "SharedConnection", directoryHint: .isDirectory)
+    )
 
     @State private var navigation = ReaderNavigation()
     @State private var shortcuts = ReaderShortcuts()
     @AppStorage("ReaderShowsSidebar") private var showsSidebar = true
-    @State private var library = FolioApp.initialLibrary()
-    @State private var sharedAddress = UserDefaults.standard.string(forKey: SharedLibraryPreferences.addressKey) ?? ""
+    @State private var library: ReaderLibrary
+    @State private var sharedAddress: String
 
-    private static func initialLibrary() -> ReaderLibrary {
-        if let address = UserDefaults.standard.string(forKey: SharedLibraryPreferences.addressKey),
-           let endpoint = SharedLibraryClient.endpoint(address) {
-            return ReaderLibrary(shared: SharedLibraryClient(endpoint: endpoint, key: SharedLibraryPreferences.readKey() ?? ""))
+    init() {
+        let connection = Self.sharedPreferences.load(
+            legacyAddress: UserDefaults.standard.string(forKey: SharedLibraryPreferences.legacyAddressKey),
+            legacyUseServerKey: UserDefaults.standard.object(forKey: SharedLibraryPreferences.legacySourceKey) as? Bool
+        )
+        _library = State(initialValue: Self.initialLibrary(connection))
+        _sharedAddress = State(initialValue: connection?.endpoint.absoluteString ?? "")
+    }
+
+    private static func initialLibrary(_ connection: SharedLibraryPreferences.Connection?) -> ReaderLibrary {
+        if let connection {
+            return ReaderLibrary(shared: SharedLibraryClient(endpoint: connection.endpoint, key: connection.key))
         }
         return ReaderLibrary(
             fileURL: FolioApp.libraryDirectory.appending(path: "Library.json"),
@@ -76,6 +87,9 @@ struct FolioApp: App {
         }
         Settings {
             TabView {
+                FeedUpdateSettingsView(library: library)
+                    .id(ObjectIdentifier(library))
+                    .tabItem { Label("フィード更新", systemImage: "arrow.clockwise") }
                 ShortcutSettingsView(shortcuts: shortcuts)
                     .tabItem { Label("ショートカット", systemImage: "keyboard") }
                 SharedLibrarySettings(library: library, currentAddress: sharedAddress, connect: connect)
@@ -85,9 +99,14 @@ struct FolioApp: App {
     }
 
     private func connect(_ endpoint: URL, key: String) throws {
-        try SharedLibraryPreferences.saveKey(key)
+        do {
+            try Self.sharedPreferences.save(endpoint, key: key)
+        } catch let error as SharedLibraryError {
+            throw error
+        } catch {
+            throw SharedLibraryError.rejected("共通サーバーの接続設定を保存できませんでした。")
+        }
         sharedAddress = endpoint.absoluteString
-        UserDefaults.standard.set(sharedAddress, forKey: SharedLibraryPreferences.addressKey)
         navigation = ReaderNavigation()
         library = ReaderLibrary(shared: SharedLibraryClient(endpoint: endpoint, key: key))
     }

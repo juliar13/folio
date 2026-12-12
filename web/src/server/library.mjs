@@ -6,7 +6,8 @@ import { feedAddress, fetchFeed as downloadFeed, parseOPML, writeOPML } from './
 const colors = ['green', 'blue', 'orange', 'purple', 'rose', 'gold'];
 const symbol = 'dot.radiowaves.up.forward';
 const folderName = (value) => typeof value === 'string' ? value.trim() : '';
-const migration = readFileSync(new URL('../../db/migrations/001-library.sql', import.meta.url), 'utf8');
+const migrations = ['001-library.sql', '002-article-list-date.sql'].map((file) =>
+  readFileSync(new URL('../../db/migrations/' + file, import.meta.url), 'utf8'));
 
 export class RequestError extends Error {
   constructor(status, message) {
@@ -28,38 +29,36 @@ function parts(id) {
 export function createLibrary(filename, { fetchFeed = downloadFeed, now = Date.now } = {}) {
   const db = new DatabaseSync(filename);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON;');
-  const version = db.prepare('PRAGMA user_version').get().user_version;
-  if (version === 0) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.exec(migration);
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      db.close();
-      throw error;
-    }
-  } else if (version !== 1) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    if (version > migrations.length || version < 0) throw new Error('このバージョンではライブラリを開けません。');
+    for (const migration of migrations.slice(version)) db.exec(migration);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
     db.close();
-    throw new Error('このバージョンではライブラリを開けません。');
+    throw error;
   }
 
   let refreshing;
-  const meta = db.prepare('SELECT revision, refreshed_at AS lastRefresh FROM library');
+  const meta = db.prepare('SELECT revision, refreshed_at AS lastRefresh, ignore_updated_articles AS ignoreUpdatedArticles FROM library');
   const folders = db.prepare('SELECT name FROM folders ORDER BY name');
   const feeds = db.prepare("SELECT id, url, title, website_url AS websiteURL, coalesce(folder, '') AS category, tint FROM subscriptions ORDER BY rowid");
-  const articles = db.prepare('SELECT feed_id AS subscriptionID, entry, received_at AS receivedAt, is_read AS isRead, is_saved AS isSaved FROM articles ORDER BY rowid');
+  const articles = db.prepare('SELECT feed_id AS subscriptionID, entry, received_at AS receivedAt, is_read AS isRead, is_saved AS isSaved, original_list_date AS originalListDate FROM articles ORDER BY rowid');
   const findFolder = db.prepare('SELECT name FROM folders WHERE name = ?');
   const addFolder = db.prepare('INSERT OR IGNORE INTO folders VALUES (?)');
   const findFeed = db.prepare('SELECT id FROM subscriptions WHERE url = ?');
   const findByID = db.prepare('SELECT id FROM subscriptions WHERE id = ?');
   const feedSite = db.prepare('SELECT coalesce(website_url, url) AS address FROM subscriptions WHERE id = ?');
   const insertFeed = db.prepare('INSERT INTO subscriptions (id, url, title, website_url, folder, tint) VALUES (?, ?, ?, ?, ?, ?)');
-  const getArticle = db.prepare('SELECT entry FROM articles WHERE feed_id = ? AND entry_id = ?');
+  const getArticle = db.prepare('SELECT entry, received_at AS receivedAt FROM articles WHERE feed_id = ? AND entry_id = ?');
   const writeArticle = db.prepare(
-    'INSERT INTO articles (feed_id, entry_id, entry, received_at) VALUES (?, ?, ?, ?) ' +
-    'ON CONFLICT (feed_id, entry_id) DO UPDATE SET entry = excluded.entry'
+    'INSERT INTO articles (feed_id, entry_id, entry, received_at, original_list_date) VALUES (?, ?, ?, ?, ?) ' +
+    'ON CONFLICT (feed_id, entry_id) DO UPDATE SET entry = excluded.entry, ' +
+    'original_list_date = coalesce(articles.original_list_date, excluded.original_list_date)'
   );
+  const setIgnoreUpdatedArticles = db.prepare('UPDATE library SET ignore_updated_articles = ?');
   const markRead = db.prepare('UPDATE articles SET is_read = ? WHERE feed_id = ? AND entry_id = ?');
   const markSaved = db.prepare('UPDATE articles SET is_saved = ? WHERE feed_id = ? AND entry_id = ?');
   const getOperation = db.prepare('SELECT request FROM operations WHERE key = ?');
@@ -67,7 +66,7 @@ export function createLibrary(filename, { fetchFeed = downloadFeed, now = Date.n
   const pruneOperations = db.prepare('DELETE FROM operations WHERE recorded_at < ?');
 
   function state(knownRevision) {
-    const { revision, lastRefresh } = meta.get();
+    const { revision, lastRefresh, ignoreUpdatedArticles } = meta.get();
     if (revision === knownRevision) return { revision };
     return {
       revision,
@@ -76,7 +75,7 @@ export function createLibrary(filename, { fetchFeed = downloadFeed, now = Date.n
         articles: articles.all().map((article) => ({
           ...article, entry: JSON.parse(article.entry), isRead: Boolean(article.isRead), isSaved: Boolean(article.isSaved)
         })),
-        folders: folders.all().map(({ name }) => name), lastRefresh
+        folders: folders.all().map(({ name }) => name), lastRefresh, ignoreUpdatedArticles: Boolean(ignoreUpdatedArticles)
       }
     };
   }
@@ -113,7 +112,10 @@ export function createLibrary(filename, { fetchFeed = downloadFeed, now = Date.n
         }
       }
       if (!entry.content) updated.contentBaseURL = previous.contentBaseURL;
-      writeArticle.run(feedID, entry.id, JSON.stringify(updated), now());
+      const previousDate = previous.publishedAt ?? old?.receivedAt;
+      const updatedDate = updated.publishedAt ?? old?.receivedAt;
+      const originalListDate = old && previousDate !== updatedDate ? previousDate : null;
+      writeArticle.run(feedID, entry.id, JSON.stringify(updated), now(), originalListDate);
     }
   }
 
@@ -175,6 +177,10 @@ export function createLibrary(filename, { fetchFeed = downloadFeed, now = Date.n
     if (operation === 'refresh') {
       refreshing ??= refreshAll().finally(() => { refreshing = undefined; });
       return refreshing;
+    }
+    if (operation === 'setIgnoreUpdatedArticles') {
+      if (typeof action.value !== 'boolean') throw new RequestError(422, 'フィード更新の設定を確認してください。');
+      return transaction(() => { setIgnoreUpdatedArticles.run(Number(action.value)); });
     }
     if (operation === 'import') {
       let outline;

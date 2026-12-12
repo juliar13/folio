@@ -164,6 +164,54 @@ test('フィード更新で既存の記事を重複させずに画像と本文�
   }
 });
 
+test('更新した記事の初回の日付と設定を共通ライブラリに保存する', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'folio-test-'));
+  const path = join(directory, 'library.sqlite');
+  const originalDate = 1_800_000_000_000;
+  const revisedDate = originalDate + 86_400_000;
+  let entries = [{ id: 'a', title: '初版', content: '', summary: '' }];
+  const options = {
+    now: () => originalDate,
+    fetchFeed: async (url) => ({ url, title: '制作', websiteURL: null, entries })
+  };
+  let library = createLibrary(path, options);
+  try {
+    const added = await library.execute({ operation: 'add', url: address });
+    assert.equal(added.snapshot.ignoreUpdatedArticles, false);
+    const [original] = added.snapshot.articles;
+    await library.execute({ operation: 'read', articleID: articleID(original), value: true });
+    await library.execute({ operation: 'save', articleID: articleID(original), value: true });
+    entries = [{ id: 'a', title: '更新版', content: '最新の本文', summary: '', publishedAt: revisedDate }];
+    const refreshed = await library.execute({ operation: 'refresh' });
+    assert.equal(refreshed.snapshot.articles[0].entry.publishedAt, revisedDate);
+    assert.equal(refreshed.snapshot.articles[0].originalListDate, originalDate);
+    await assert.rejects(library.execute({ operation: 'setIgnoreUpdatedArticles', value: 'true' }), { status: 422 });
+    const configured = await library.execute({ operation: 'setIgnoreUpdatedArticles', value: true });
+    assert.equal(library.state(refreshed.revision).snapshot.ignoreUpdatedArticles, true);
+    assert.equal(library.state(configured.revision).snapshot, undefined);
+    library.close();
+    library = createLibrary(path, options);
+    entries = [
+      { ...entries[0], publishedAt: revisedDate + 1000 },
+      { id: 'b', title: '新規', content: '', summary: '', publishedAt: revisedDate }
+    ];
+    const { snapshot } = await library.execute({ operation: 'refresh' });
+    assert.equal(snapshot.ignoreUpdatedArticles, true);
+    const [updated, fresh] = snapshot.articles;
+    assert.equal(updated.originalListDate, originalDate);
+    assert.equal(updated.entry.publishedAt, revisedDate + 1000);
+    assert.equal(updated.entry.content, '最新の本文');
+    assert.equal(updated.isRead, true);
+    assert.equal(updated.isSaved, true);
+    assert.equal(fresh.originalListDate, null);
+    assert.equal((await library.execute({ operation: 'setIgnoreUpdatedArticles', value: false }))
+      .snapshot.ignoreUpdatedArticles, false);
+  } finally {
+    library.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('圧縮されたフィードと UTF-16 のバイト列を解釈できる', () => {
   assert.equal(decodeFeedDocument(gzipSync(feedXML), { 'content-encoding': 'gzip' }), feedXML);
   const utf16 = Buffer.concat([Buffer.from([255, 254]), Buffer.from(feedXML, 'utf16le')]);

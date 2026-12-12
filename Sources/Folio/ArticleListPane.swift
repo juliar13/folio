@@ -10,6 +10,7 @@ struct ArticleListPane: View {
     let sources: [UUID: Subscription]
     let selectedID: String?
     let searchRequest: Int
+    var ignoreUpdatedArticles = false
     @Binding var query: String
     @Binding var sortOrder: ReaderArticleOrder
     @FocusState.Binding var searchFocused: Bool
@@ -34,7 +35,10 @@ struct ArticleListPane: View {
                     ScrollView {
                         LazyVStack(spacing: 1) {
                             ForEach(articles) { article in
-                                ArticleListRow(article: article, source: sources[article.subscriptionID], selected: selectedID == article.id) {
+                                ArticleListRow(
+                                    article: article, source: sources[article.subscriptionID],
+                                    selected: selectedID == article.id, ignoreUpdatedArticles: ignoreUpdatedArticles
+                                ) {
                                     select(article)
                                 }
                                 .contextMenu {
@@ -222,6 +226,7 @@ struct ArticleListRow: View {
     let article: Article
     let source: Subscription?
     let selected: Bool
+    var ignoreUpdatedArticles = false
     var faviconClient: FaviconClient = .shared
     let open: () -> Void
 
@@ -304,7 +309,7 @@ struct ArticleListRow: View {
     }
 
     private var dateLabel: String {
-        let date = article.entry.publishedAt ?? article.receivedAt
+        let date = article.dateForList(ignoringUpdates: ignoreUpdatedArticles)
         let calendar = Calendar.current
         if calendar.isDateInToday(date) { return "今日" }
         if calendar.isDateInYesterday(date) { return "昨日" }

@@ -2,13 +2,15 @@ import Foundation
 
 public enum SharedLibraryError: LocalizedError {
     case unavailable
+    case missingKey
     case unauthorized
     case rejected(String)
 
     public var errorDescription: String? {
         switch self {
         case .unavailable: "共通サーバーに接続できません。"
-        case .unauthorized: "共通サーバーの接続キーを確認してください。"
+        case .missingKey: "保存した接続キーを読み込めません。接続設定で再入力してください。"
+        case .unauthorized: "「設定」の「共通サーバー」で接続キーを確認してください。"
         case .rejected(let message): message
         }
     }
@@ -43,12 +45,12 @@ public struct SharedLibraryCommand: Encodable, Sendable {
 
 public struct SharedLibraryClient: SharedLibraryTransport {
     private let endpoint: URL
-    private let key: String
+    private let key: String?
     private let session: URLSession
 
-    public init(endpoint: URL, key: String) {
+    public init(endpoint: URL, key: String?) {
         self.endpoint = endpoint
-        self.key = key
+        self.key = key?.trimmingCharacters(in: .whitespacesAndNewlines)
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -97,6 +99,7 @@ public struct SharedLibraryClient: SharedLibraryTransport {
     }
 
     private func send(_ input: URLRequest) async throws -> SharedLibraryResponse {
+        guard let key, !key.isEmpty else { throw SharedLibraryError.missingKey }
         var request = input
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         let (data, response) = try await session.data(for: request)
