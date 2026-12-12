@@ -8,7 +8,7 @@ public enum SharedLibraryError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unavailable: "共通サーバーに接続できません。"
-        case .unauthorized: "共通サーバーの接続キーを確認してください。"
+        case .unauthorized: "「設定」の「共通サーバー」で接続キーを確認してください。"
         case .rejected(let message): message
         }
     }
@@ -97,6 +97,7 @@ public struct SharedLibraryClient: SharedLibraryTransport {
     }
 
     private func send(_ input: URLRequest) async throws -> SharedLibraryResponse {
+        guard !key.isEmpty else { throw SharedLibraryError.unauthorized }
         var request = input
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         let (data, response) = try await session.data(for: request)

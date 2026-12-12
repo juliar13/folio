@@ -60,6 +60,47 @@ async function touchGesture(page) {
   };
 }
 
+test('Web で共通の設定を反映し、更新された記事を最初の日付で並べ替える', async () => {
+  const today = new Date().setHours(0, 0, 0, 0);
+  const yesterday = new Date(today).setDate(new Date(today).getDate() - 1);
+  let revised = false;
+  const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
+    url, title: '制作', websiteURL: url, entries: [
+      { id: 'a', title: revised ? '改訂記事' : '元の記事', summary: '', content: '',
+        publishedAt: revised ? today + 1000 : yesterday },
+      { id: 'b', title: '新着記事', summary: '', content: '', publishedAt: today }
+    ]
+  }) });
+  const hosts = [];
+  const server = createHTTPServer({ ...options, library, hosts });
+  const browser = await engine.launch();
+  try {
+    await library.execute({ operation: 'add', url: 'https://example.org/rss' });
+    revised = true;
+    await library.execute({ operation: 'refresh' });
+    const base = await server.listen({ host, port: 0 });
+    hosts.push(new URL(base).host);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    await signIn(page, base);
+    const rows = page.locator('.article-row strong');
+    await rows.first().filter({ hasText: '改訂記事' }).waitFor();
+    const todayButton = page.getByRole('navigation', { name: '購読先' }).getByRole('button', { name: /^今日/ });
+    await todayButton.click();
+    assert.deepEqual(await rows.allTextContents(), ['改訂記事', '新着記事']);
+
+    await library.execute({ operation: 'setIgnoreUpdatedArticles', value: true });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await rows.filter({ hasText: '改訂記事' }).waitFor({ state: 'hidden' });
+    assert.deepEqual(await rows.allTextContents(), ['新着記事']);
+    await page.getByRole('navigation', { name: '購読先' }).getByRole('button', { name: /^すべての記事/ }).click();
+    assert.deepEqual(await rows.allTextContents(), ['新着記事', '改訂記事']);
+  } finally {
+    await browser.close();
+    await server.close();
+    library.close();
+  }
+});
+
 test('PC とスマホで記事を読み、停止時はエラーになり、復帰時は状態を再取得する', async () => {
   const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
     url, title: '制作ノート', websiteURL: url, entries: [

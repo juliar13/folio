@@ -150,6 +150,16 @@ public final class ReaderLibrary {
         else { hiddenSavedIDs.remove(articleID) }
     }
 
+    public func setIgnoreUpdatedArticles(_ value: Bool) async throws {
+        if shared != nil {
+            try await sendShared(.init(operation: "setIgnoreUpdatedArticles", value: value))
+        } else if snapshot.ignoreUpdatedArticles != value {
+            var updated = snapshot
+            updated.ignoreUpdatedArticles = value
+            try commit(updated)
+        }
+    }
+
     public func startArticleSummaries() {
         guard canWrite, let articleSummaries else { return }
         articleSummaries.schedule(snapshot.articles, subscriptions: Set(snapshot.subscriptions.map(\.id)))
@@ -321,6 +331,7 @@ public final class ReaderLibrary {
 
     public func articles(in scope: ReaderScope, search: String = "", order: ReaderArticleOrder = .newest) -> [Article] {
         let matchesScope = articleFilter(for: scope)
+        let ignoringUpdates = snapshot.ignoreUpdatedArticles
         let terms = search.split(whereSeparator: \.isWhitespace)
         let titles = Dictionary(snapshot.subscriptions.map { ($0.id, $0.title) },
                                 uniquingKeysWith: { first, _ in first })
@@ -330,20 +341,21 @@ public final class ReaderLibrary {
                     && matchesScope(article)
                     && Self.matches(article, terms: terms, sourceTitle: titles[article.subscriptionID])
             }
-            .sorted { Self.precedes($0, $1, in: order) }
+            .sorted { Self.precedes($0, $1, in: order, ignoringUpdates: ignoringUpdates) }
     }
 
     public func adjacentArticle(_ direction: ReaderArticleDirection, from selected: Article?,
                                 in scope: ReaderScope, search: String = "",
                                 order: ReaderArticleOrder = .newest) -> Article? {
         let articles = articles(in: scope, search: search, order: order)
+        let ignoringUpdates = snapshot.ignoreUpdatedArticles
         switch direction {
         case .next:
             guard let selected else { return articles.first }
-            return articles.first { Self.precedes(selected, $0, in: order) }
+            return articles.first { Self.precedes(selected, $0, in: order, ignoringUpdates: ignoringUpdates) }
         case .previous:
             guard let selected else { return articles.last }
-            return articles.last { Self.precedes($0, selected, in: order) }
+            return articles.last { Self.precedes($0, selected, in: order, ignoringUpdates: ignoringUpdates) }
         }
     }
 
@@ -537,8 +549,9 @@ public final class ReaderLibrary {
         case .all, .unread: return { _ in true }
         case .today:
             guard let today = Calendar.autoupdatingCurrent.dateInterval(of: .day, for: .now) else { return { _ in false } }
+            let ignoringUpdates = snapshot.ignoreUpdatedArticles
             return { article in
-                let date = article.entry.publishedAt ?? article.receivedAt
+                let date = article.dateForList(ignoringUpdates: ignoringUpdates)
                 return today.start <= date && date < today.end
             }
         case .saved: return { $0.isSaved }
@@ -587,6 +600,11 @@ public final class ReaderLibrary {
                     updated.content = previous.content
                     updated.contentBaseURL = previous.contentBaseURL
                 }
+                let receivedAt = articles[index].receivedAt
+                let previousDate = previous.publishedAt ?? receivedAt
+                if articles[index].originalListDate == nil, previousDate != (updated.publishedAt ?? receivedAt) {
+                    articles[index].originalListDate = previousDate
+                }
                 articles[index].entry = updated
             } else {
                 indices[article.id] = articles.count
@@ -606,16 +624,17 @@ public final class ReaderLibrary {
         ]) != nil }
     }
 
-    private nonisolated static func precedes(_ lhs: Article, _ rhs: Article, in order: ReaderArticleOrder) -> Bool {
+    private nonisolated static func precedes(_ lhs: Article, _ rhs: Article, in order: ReaderArticleOrder,
+                                             ignoringUpdates: Bool) -> Bool {
         switch order {
-        case .newest: newestFirst(lhs, rhs)
-        case .oldest: newestFirst(rhs, lhs)
+        case .newest: newestFirst(lhs, rhs, ignoringUpdates: ignoringUpdates)
+        case .oldest: newestFirst(rhs, lhs, ignoringUpdates: ignoringUpdates)
         }
     }
 
-    nonisolated static func newestFirst(_ lhs: Article, _ rhs: Article) -> Bool {
-        let left = lhs.entry.publishedAt ?? lhs.receivedAt
-        let right = rhs.entry.publishedAt ?? rhs.receivedAt
+    nonisolated static func newestFirst(_ lhs: Article, _ rhs: Article, ignoringUpdates: Bool = false) -> Bool {
+        let left = lhs.dateForList(ignoringUpdates: ignoringUpdates)
+        let right = rhs.dateForList(ignoringUpdates: ignoringUpdates)
         if left != right { return left > right }
         if lhs.receivedAt != rhs.receivedAt { return lhs.receivedAt > rhs.receivedAt }
         return lhs.id < rhs.id

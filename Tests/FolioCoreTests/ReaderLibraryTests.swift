@@ -79,6 +79,59 @@ struct ReaderLibraryTests {
         #expect(!library.isRefreshing)
     }
 
+    @Test func updatedEntriesCanKeepTheirOriginalPlaceWithoutLosingContentOrReadState() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("library.json")
+        let url = try #require(URL(string: "https://example.org/feed"))
+        let source = Subscription(title: "Example", url: url)
+        let today = Calendar.current.startOfDay(for: .now)
+        let yesterday = try #require(Calendar.current.date(byAdding: .day, value: -1, to: today))
+        let original = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "a", title: "Original"
+        ), receivedAt: yesterday)
+        let read = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "b", title: "Read", publishedAt: yesterday
+        ), receivedAt: yesterday, isRead: true, isSaved: true)
+        let middle = FeedEntry(id: "c", title: "Middle", publishedAt: yesterday.addingTimeInterval(60))
+        let newest = FeedEntry(id: "d", title: "New", publishedAt: today.addingTimeInterval(60))
+        let refreshed = FetchedFeed(url: url, document: FeedDocument(title: source.title, entries: [
+            FeedEntry(id: "a", title: "Revised", content: "<p>Latest</p>", publishedAt: today),
+            FeedEntry(id: "b", title: "Read revised", publishedAt: today),
+            middle, newest
+        ]))
+        let client = ScriptedLoader(responses: [url: [.success(refreshed), .success(refreshed)]])
+        let library = ReaderLibrary(fileURL: file,
+            initial: LibrarySnapshot(subscriptions: [source], articles: [original, read]), client: client)
+
+        #expect(!library.snapshot.ignoreUpdatedArticles)
+        await library.refresh()
+        #expect(library.articles(in: .all).map(\.entry.id) == ["d", "a", "c"])
+        #expect(library.articles(in: .today).map(\.entry.id) == ["d", "a"])
+
+        try await library.setIgnoreUpdatedArticles(true)
+        await library.refresh()
+        #expect(library.articles(in: .all).map(\.entry.id) == ["d", "c", "a"])
+        #expect(library.articles(in: .all, order: .oldest).map(\.entry.id) == ["a", "c", "d"])
+        #expect(library.articles(in: .today).map(\.entry.id) == ["d"])
+        #expect(library.unreadCount(in: .today) == 1)
+        let revised = try #require(library.snapshot.articles.first { $0.id == original.id })
+        #expect(revised.entry.title == "Revised")
+        #expect(revised.entry.content == "<p>Latest</p>")
+        #expect(revised.entry.publishedAt == today)
+        #expect(library.adjacentArticle(.previous, from: revised, in: .all)?.entry.id == "c")
+        let saved = try #require(library.articles(in: .saved).first)
+        #expect(saved.id == read.id)
+        #expect(saved.isRead)
+        #expect(saved.entry.title == "Read revised")
+
+        let reloaded = ReaderLibrary(fileURL: file, client: client)
+        #expect(reloaded.snapshot.ignoreUpdatedArticles)
+        #expect(reloaded.articles(in: .today).map(\.entry.id) == ["d"])
+        try await reloaded.setIgnoreUpdatedArticles(false)
+        #expect(reloaded.articles(in: .today).map(\.entry.id) == ["d", "a"])
+    }
+
     @Test func keepsRecentlyReadArticlesUntilRefreshFinishes() async throws {
         let url = try #require(URL(string: "https://example.org/feed"))
         let source = Subscription(title: "Example", url: url, category: "制作")

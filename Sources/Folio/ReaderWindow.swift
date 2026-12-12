@@ -205,6 +205,7 @@ struct ReaderWindow: View {
                 ArticleListPane(
                     title: scopeTitle, scope: scope, articles: listedArticles,
                     sources: sourceByID, selectedID: selection.id, searchRequest: navigation.searchRequest,
+                    ignoreUpdatedArticles: library.snapshot.ignoreUpdatedArticles,
                     query: $query, sortOrder: $sortOrder, searchFocused: $searchFocused,
                     select: open, toggleRead: toggleRead, toggleSaved: { library.toggleSaved($0.id) },
                     requestMarkAllRead: { _ = requestMarkAllRead() },

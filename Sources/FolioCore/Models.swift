@@ -81,6 +81,7 @@ public struct Article: Identifiable, Codable, Equatable, Sendable {
     public let subscriptionID: UUID
     public var entry: FeedEntry
     public var receivedAt: Date
+    public internal(set) var originalListDate: Date?
     public var isRead: Bool
     public var isSaved: Bool
     public var localImage: String?
@@ -94,6 +95,10 @@ public struct Article: Identifiable, Codable, Equatable, Sendable {
         self.isSaved = isSaved
         self.localImage = localImage
     }
+
+    public func dateForList(ignoringUpdates: Bool) -> Date {
+        (ignoringUpdates ? originalListDate : nil) ?? entry.publishedAt ?? receivedAt
+    }
 }
 
 public struct LibrarySnapshot: Codable, Equatable, Sendable {
@@ -101,13 +106,15 @@ public struct LibrarySnapshot: Codable, Equatable, Sendable {
     public var articles: [Article]
     public var lastRefresh: Date?
     public internal(set) var folders: Set<String>
+    public internal(set) var ignoreUpdatedArticles: Bool
 
     public init(subscriptions: [Subscription] = [], articles: [Article] = [], lastRefresh: Date? = nil,
-                folders: Set<String> = []) {
+                folders: Set<String> = [], ignoreUpdatedArticles: Bool = false) {
         self.subscriptions = subscriptions
         self.articles = articles
         self.lastRefresh = lastRefresh
         self.folders = folders.union(subscriptions.lazy.map(\.category)).subtracting([""])
+        self.ignoreUpdatedArticles = ignoreUpdatedArticles
     }
 
     public init(from decoder: any Decoder) throws {
@@ -115,7 +122,8 @@ public struct LibrarySnapshot: Codable, Equatable, Sendable {
         self.init(subscriptions: try values.decode([Subscription].self, forKey: .subscriptions),
                   articles: try values.decode([Article].self, forKey: .articles),
                   lastRefresh: try values.decodeIfPresent(Date.self, forKey: .lastRefresh),
-                  folders: try values.decodeIfPresent(Set<String>.self, forKey: .folders) ?? [])
+                  folders: try values.decodeIfPresent(Set<String>.self, forKey: .folders) ?? [],
+                  ignoreUpdatedArticles: try values.decodeIfPresent(Bool.self, forKey: .ignoreUpdatedArticles) ?? false)
     }
 }
 

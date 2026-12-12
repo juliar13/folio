@@ -43,6 +43,13 @@ struct SharedLibraryTests {
         #expect(SharedLibraryClient.endpoint("http://192.168.0.4:8787/bad") == nil)
     }
 
+    @Test func promptsForAConnectionKeyWhenOnlyTheLegacyAddressIsAvailable() async throws {
+        let endpoint = try #require(SharedLibraryClient.endpoint("http://127.0.0.1:1"))
+        let reader = ReaderLibrary(shared: SharedLibraryClient(endpoint: endpoint, key: ""))
+        await reader.syncSharedLibrary()
+        #expect(reader.sharedConnection == .unavailable("「設定」の「共通サーバー」で接続キーを確認してください。"))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FOLIO_TEST_SERVER"] != nil))
     func matchesTheWebServerWireFormat() async throws {
         let address = try #require(ProcessInfo.processInfo.environment["FOLIO_TEST_SERVER"])
@@ -54,9 +61,15 @@ struct SharedLibraryTests {
         let article = try #require(snapshot.articles.first)
         #expect(article.entry.title == "共通 API の記事")
         #expect(article.receivedAt == Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(article.originalListDate == article.receivedAt)
+        #expect(!snapshot.ignoreUpdatedArticles)
         #expect(try await client.state(after: first.revision).snapshot == nil)
         let response = try await client.execute(.init(operation: "read", articleID: article.id, value: true))
         #expect(response.snapshot?.articles.first?.isRead == true)
+        let reader = ReaderLibrary(shared: client)
+        await reader.syncSharedLibrary()
+        try await reader.setIgnoreUpdatedArticles(true)
+        #expect(reader.snapshot.ignoreUpdatedArticles)
     }
 }
 

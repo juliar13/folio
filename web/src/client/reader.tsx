@@ -104,11 +104,15 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
     if (article.isSaved) saved += 1;
   }
 
+  function listDate(article: Article) {
+    return (snapshot.ignoreUpdatedArticles ? article.originalListDate : undefined) ?? articleDate(article);
+  }
+
   function inScope(article: Article) {
     switch (activeScope.kind) {
       case 'all': case 'unread': return true;
       case 'saved': return article.isSaved;
-      case 'today': return new Date(articleDate(article)).toDateString() === new Date().toDateString();
+      case 'today': return new Date(listDate(article)).toDateString() === new Date().toDateString();
       case 'feed': return article.subscriptionID === activeScope.value;
       case 'folder': return feeds.get(article.subscriptionID)?.category === activeScope.value;
     }
@@ -124,7 +128,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
   }).sort(compareArticles);
 
   function compareArticles(a: Article, b: Article) {
-    const order = articleDate(b) - articleDate(a) || b.receivedAt - a.receivedAt || articleID(a).localeCompare(articleID(b));
+    const order = listDate(b) - listDate(a) || b.receivedAt - a.receivedAt || articleID(a).localeCompare(articleID(b));
     return oldest ? -order : order;
   }
 
@@ -289,7 +293,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
           return <button key={id} className={'article-row' + (article.isRead ? ' read' : '') + (selected === id ? ' active' : '')}
             aria-current={selected === id ? 'true' : undefined} onClick={() => void open(article)}>
             <span className="article-meta"><FeedMark feed={feed} /><span>{feed?.title}</span>
-              <time>{shortDate.format(articleDate(article))}</time></span>
+              <time>{shortDate.format(listDate(article))}</time></span>
             <strong>{article.entry.title}</strong>
             {article.entry.summary && <span className="teaser">{article.entry.summary.replace(/\s+/g, ' ')}</span>}
             {!article.isRead && <span className="unread-dot" aria-label="未読" />}
