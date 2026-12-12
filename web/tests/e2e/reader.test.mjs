@@ -6,12 +6,13 @@ import { createLibrary } from '../../src/server/library.mjs';
 
 const host = '127.0.0.1';
 const token = 'fixture-only-token';
+// Linux WebKit validates the IDAT checksum when decoding this 1×1 PNG.
+const pixelPNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64'
+);
 const options = {
   token, networks: ['127.0.0.1/32'], staticRoot: new URL('../../dist/', import.meta.url),
-  loadIcon: async () => ({
-    type: 'image/png',
-    bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW2QAAAAASUVORK5CYII=', 'base64')
-  })
+  loadIcon: async () => ({ type: 'image/png', bytes: pixelPNG })
 };
 
 const engine = process.env.FOLIO_BROWSER === 'webkit' ? webkit : chromium;
@@ -211,9 +212,7 @@ test('本文内の写真と太字を表示し、同じカバー画像は繰り�
       <img src="javascript:void(0)" alt="無効な画像">
       <script>配信元スクリプト</script>`
   }]);
-  await page.route(photo, (route) => route.fulfill({
-    contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW2QAAAAASUVORK5CYII=', 'base64')
-  }));
+  await page.route(photo, (route) => route.fulfill({ contentType: 'image/png', body: pixelPNG }));
   await page.getByRole('button', { name: /写真の記事/ }).click();
   const copy = page.locator('.article-copy');
   const image = copy.getByRole('img', { name: '本文の写真' });
@@ -237,9 +236,7 @@ test('抜粋だけの保存済み記事にも元記事の写真を表示する',
       return photo;
     }
   });
-  await page.route(photo, (route) => route.fulfill({ contentType: 'image/png', body: Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW2QAAAAASUVORK5CYII=', 'base64'
-  ) }));
+  await page.route(photo, (route) => route.fulfill({ contentType: 'image/png', body: pixelPNG }));
   await page.getByRole('button', { name: /抜粋の記事/ }).click();
   const copy = page.locator('.article-copy');
   const image = copy.getByRole('img', { name: '記事のカバー画像' });
