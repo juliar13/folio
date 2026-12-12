@@ -65,7 +65,9 @@ jobs:
           cat /etc/os-release
           ./node_modules/.bin/playwright --version
           ./node_modules/.bin/playwright install --with-deps chromium webkit
-      - run: npm --prefix web run test:browser
-      - run: npm --prefix web run test:browser
+      - name: Test in Chromium
+        run: npm --prefix web run test:browser
+      - name: Test in WebKit
+        run: npm --prefix web run test:browser
         env:
           FOLIO_BROWSER: webkit

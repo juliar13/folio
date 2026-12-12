@@ -249,6 +249,27 @@ test('抜粋だけの保存済み記事にも元記事の写真を表示する',
   assert.equal(await copy.innerText(), '配信元の抜粋');
 });
 
+test('スマホの検索欄でスワイプしても一覧に留まり、検索結果を開ける', async (t) => {
+  const { page, touch } = await mobileReader(t, [
+    { id: 'a', title: '記事 A', content: '本文 A', summary: '' },
+    { id: 'b', title: '記事 B', content: '本文 B', summary: '' }
+  ]);
+  const search = page.getByRole('textbox', { name: '記事を検索' });
+  const box = await search.boundingBox();
+  const x = Math.round(box.x + box.width / 2);
+  const y = Math.round(box.y + box.height / 2);
+  await touch.start(x, y, search);
+  for (const dx of [40, 75, 98, 108, 110]) await touch.move(x + dx, y);
+  assert.equal(await page.locator('.sidebar').evaluate((pane) => getComputedStyle(pane).visibility), 'hidden');
+  await touch.end();
+  assert.equal(await page.locator('.workspace').getAttribute('data-page'), 'list');
+
+  await search.fill('記事 A');
+  await page.getByRole('button', { name: /記事 B/ }).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: /記事 A/ }).tap();
+  await page.getByRole('heading', { name: '記事 A' }).waitFor();
+});
+
 test('スマホの左スワイプで右上の角からページがめくれる', async (t) => {
   const { page, touch } = await mobileReader(t, [
     { id: 'a', title: '記事 A', content: '本文の段落です。\n'.repeat(100), summary: '概要' }
@@ -290,35 +311,33 @@ test('スマホの左スワイプで右上の角からページがめくれる',
   await touch.swipe(300, 400, 80, 400);
   await waitForPage('list');
 
-  const search = page.getByRole('textbox', { name: '記事を検索' });
-  const searchBox = await search.boundingBox();
-  const searchX = Math.round(searchBox.x + searchBox.width / 2);
-  const searchY = Math.round(searchBox.y + searchBox.height / 2);
-  await touch.start(searchX, searchY, search);
-  await touch.move(searchX + 110, searchY);
-  assert.equal(await page.locator('.sidebar').evaluate((pane) => getComputedStyle(pane).visibility), 'hidden');
-  await touch.end();
-  assert.equal(await currentPage(), 'list');
   await page.getByRole('button', { name: /記事 A/ }).tap();
   await article.waitFor();
 
   if (engine === chromium) {
+    // A fling can keep scrolling after touchend. Finish it before switching panes.
+    await page.locator('.reader').evaluate((pane) => {
+      pane.addEventListener('scrollend', () => { pane.dataset.scrollEnded = 'true'; }, { once: true });
+    });
     await touch.start(175, 650);
-    await touch.move(178, 520);
-    await touch.move(180, 320);
+    // Slow down before lifting the finger, rather than flinging the last 200px in one frame.
+    for (const y of [560, 470, 400, 355, 330, 322, 320]) await touch.move(180, y);
     await touch.end();
-    await page.waitForFunction(() => document.querySelector('.reader').scrollTop > 100);
+    await page.locator('.reader[data-scroll-ended]').waitFor();
   } else {
     await page.locator('.reader').evaluate((pane) => pane.scrollTop = 250);
     await touch.swipe(175, 650, 180, 320);
   }
   assert.equal(await currentPage(), 'reader');
+  const scrollTop = () => page.locator('.reader').evaluate((pane) => pane.scrollTop);
+  const position = await scrollTop();
+  assert.ok(position > 100);
   await page.getByRole('button', { name: '記事一覧に戻る' }).dispatchEvent('click');
   await waitForPage('list');
   await touch.swipe(300, 400, 70, 400);
   await waitForPage('reader');
   await article.waitFor();
-  assert.ok(await page.locator('.reader').evaluate((pane) => pane.scrollTop > 100));
+  assert.ok(Math.abs(await scrollTop() - position) < 1, '記事に戻ったときにスクロール位置が変わりました');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForFunction(() => matchMedia('(prefers-reduced-motion: reduce)').matches, undefined, { timeout: 2_000 });
