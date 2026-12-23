@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct ReaderWindow: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @Environment(\.openSettings) private var openSettings
     @Environment(\.scenePhase) private var scenePhase
@@ -24,6 +25,7 @@ struct ReaderWindow: View {
     @State private var removal: LibraryRemoval?
     @State private var opmlMessage: (title: String, detail: String)?
     @State private var markAllReadRequest: (scope: ReaderScope, title: String)?
+    @State private var toast: ReaderToast?
 
     init(library: ReaderLibrary, navigation: ReaderNavigation, shortcuts: ReaderShortcuts, showsSidebar: Binding<Bool>) {
         self.library = library
@@ -106,6 +108,7 @@ struct ReaderWindow: View {
             removal = nil
             opmlMessage = nil
             markAllReadRequest = nil
+            toast = nil
             selection.clear()
         }
         .fileImporter(
@@ -238,6 +241,20 @@ struct ReaderWindow: View {
                 .frame(maxHeight: .infinity)
                 .background(palette.paper)
             }
+            .overlay(alignment: .bottom) {
+                if let toast {
+                    ReaderToastView(message: toast.message, palette: palette)
+                        .padding(.bottom, 24)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .task(id: toast?.id) {
+                guard let id = toast?.id else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(2200))
+                    if toast?.id == id { dismissToast() }
+                } catch { }
+            }
         }
     }
 
@@ -280,6 +297,7 @@ struct ReaderWindow: View {
         searchFocused = false
         guard scope != destination else { return }
         markAllReadRequest = nil
+        dismissToast()
         scope = destination
         if !listedArticles.contains(where: { $0.id == selection.id }) {
             selection.clear()
@@ -299,6 +317,7 @@ struct ReaderWindow: View {
 
     private func open(_ article: Article) {
         searchFocused = false
+        dismissToast()
         selection.select(article, opening: true, in: library)
     }
 
@@ -310,6 +329,7 @@ struct ReaderWindow: View {
     private func navigateHistory(_ direction: ReaderHistoryDirection) -> Bool {
         guard acceptsHistoryNavigation, selection.navigateHistory(direction, in: library) else { return false }
         searchFocused = false
+        dismissToast()
         return true
     }
 
@@ -333,7 +353,16 @@ struct ReaderWindow: View {
         case .nextArticle, .previousArticle, .selectNextArticle, .selectPreviousArticle:
             let direction: ReaderArticleDirection = action == .nextArticle || action == .selectNextArticle ? .next : .previous
             let opening = action == .nextArticle || action == .previousArticle
-            return selection.move(direction, opening: opening, in: scope, search: query, order: sortOrder, library: library)
+            switch selection.moveOutcome(direction, opening: opening, in: scope, search: query, order: sortOrder, library: library) {
+            case .moved:
+                dismissToast()
+                return true
+            case .reachedEnd where scope.isSubscriptionFeed:
+                showToast("最後の記事です")
+                return true
+            case .reachedEnd, .none:
+                return false
+            }
         case .markAllRead: return requestMarkAllRead()
         case .toggleArticle: return selection.toggleOpen(in: library)
         case .openOriginal:
@@ -342,7 +371,9 @@ struct ReaderWindow: View {
         case .toggleRead:
             guard let selectedArticle else { return false }
             toggleRead(selectedArticle)
-        case .markReadAndHide: return selection.hide(in: scope, library: library)
+        case .markReadAndHide:
+            guard selection.hide(in: scope, library: library) else { return false }
+            dismissToast()
         case .toggleSaved:
             guard let selectedArticle else { return false }
             library.toggleSaved(selectedArticle.id)
@@ -424,5 +455,42 @@ struct ReaderWindow: View {
         case .category(let name) where !library.categories.contains(name): selectScope(.all)
         default: break
         }
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            toast = ReaderToast(message: message)
+        }
+    }
+
+    private func dismissToast() {
+        guard toast != nil else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            toast = nil
+        }
+    }
+}
+
+private struct ReaderToast: Equatable {
+    let id = UUID()
+    let message: String
+}
+
+private struct ReaderToastView: View {
+    let message: String
+    let palette: FolioPalette
+
+    var body: some View {
+        Text(message)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(palette.paper)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(palette.ink.opacity(0.92), in: Capsule())
+            .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.16), radius: 10, y: 4)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(message)
+            .accessibilityIdentifier("reader.toast")
     }
 }

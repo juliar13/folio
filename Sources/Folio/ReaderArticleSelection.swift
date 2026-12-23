@@ -4,6 +4,21 @@ enum ReaderHistoryDirection {
     case back, forward
 }
 
+enum ReaderArticleMoveOutcome: Equatable {
+    case moved
+    case reachedEnd
+    case none
+}
+
+extension ReaderScope {
+    var isSubscriptionFeed: Bool {
+        switch self {
+        case .subscription, .category: true
+        case .all, .today, .unread, .saved: false
+        }
+    }
+}
+
 @MainActor
 struct ReaderArticleSelection {
     private(set) var id: String?
@@ -78,11 +93,23 @@ struct ReaderArticleSelection {
 
     mutating func move(_ direction: ReaderArticleDirection, opening: Bool, in scope: ReaderScope,
                        search: String, order: ReaderArticleOrder, library: ReaderLibrary) -> Bool {
+        moveOutcome(direction, opening: opening, in: scope, search: search, order: order, library: library) == .moved
+    }
+
+    mutating func moveOutcome(_ direction: ReaderArticleDirection, opening: Bool, in scope: ReaderScope,
+                              search: String, order: ReaderArticleOrder,
+                              library: ReaderLibrary) -> ReaderArticleMoveOutcome {
         let anchor = library.snapshot.articles.first { $0.id == (id ?? hiddenID) }
-        guard let adjacent = library.adjacentArticle(direction, from: anchor, in: scope,
-                                                     search: search, order: order) else { return false }
-        select(adjacent, opening: opening, in: library)
-        return true
+        if let adjacent = library.adjacentArticle(direction, from: anchor, in: scope,
+                                                  search: search, order: order) {
+            select(adjacent, opening: opening, in: library)
+            return .moved
+        }
+        let hasQuery = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let inContext = hiddenID != nil
+            || !library.articles(in: scope, search: search, order: order).isEmpty
+            || (openID != nil && !hasQuery)
+        return direction == .next && anchor != nil && inContext ? .reachedEnd : .none
     }
 
     mutating func toggleOpen(in library: ReaderLibrary) -> Bool {

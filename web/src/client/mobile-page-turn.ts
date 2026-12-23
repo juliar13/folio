@@ -44,9 +44,12 @@ type Navigation = {
   dialogOpen: boolean;
   changePage: (page: Page) => void;
   openArticle: (article: Article, signal: AbortSignal) => Promise<boolean>;
+  onReachEnd?: () => void;
 };
 
-export function useMobilePageTurn({ page, opened, previous, next, dialogOpen, changePage, openArticle }: Navigation) {
+export function useMobilePageTurn({
+  page, opened, previous, next, dialogOpen, changePage, openArticle, onReachEnd
+}: Navigation) {
   const workspace = useRef<HTMLElement>(null);
   const [preview, setPreview] = useState<Article | null>(null);
   const isMobile = useSyncExternalStore(subscribeToViewport, () => mobileViewport.matches);
@@ -65,6 +68,7 @@ export function useMobilePageTurn({ page, opened, previous, next, dialogOpen, ch
     changePage(destination.page);
     return true;
   });
+  const reachEnd = useEffectEvent(() => { onReachEnd?.(); });
 
   useLayoutEffect(() => {
     if (!workspace.current || !isMobile || dialogOpen) return;
@@ -181,7 +185,10 @@ export function useMobilePageTurn({ page, opened, previous, next, dialogOpen, ch
           void navigate(destination, navigation.signal).then((moved) => {
             if (!moved) clearTurn();
           });
-        } else clearTurn();
+        } else {
+          if (commit && page === 'reader' && direction === 1) reachEnd();
+          clearTurn();
+        }
       };
       settling = true;
       const target = (direction === 1) === commit ? 1 : 0;

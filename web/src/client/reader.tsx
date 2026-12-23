@@ -77,13 +77,16 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [recent, setRecent] = useState<Set<string>>(() => new Set());
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => storedWidth('sidebar', 230));
   const [listWidth, setListWidth] = useState(() => storedWidth('list', 340));
+  const toastTimer = useRef<number | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const readerPane = useRef<HTMLElement>(null);
   const feeds = useMemo(() => new Map(snapshot.subscriptions.map((feed) => [feed.id, feed])), [snapshot.subscriptions]);
   const activeScope = ('value' in scope && ((scope.kind === 'feed' && !feeds.has(scope.value)) ||
     (scope.kind === 'folder' && !snapshot.folders.includes(scope.value)))) ? all : scope;
+  const isSubscriptionScope = activeScope.kind === 'feed' || activeScope.kind === 'folder';
   const opened = snapshot.articles.find((article) => articleID(article) === selected);
   const page = mode === 'reader' && !opened ? 'list' : mode;
   const title = 'value' in activeScope
@@ -92,6 +95,31 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
 
   useEffect(() => { setRecent(new Set()); }, [snapshot.lastRefresh]);
   useLayoutEffect(() => { readerPane.current?.scrollTo(0, 0); }, [selected]);
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+  }, []);
+
+  function clearToast() {
+    if (toastTimer.current !== null) {
+      window.clearTimeout(toastTimer.current);
+      toastTimer.current = null;
+    }
+    setToast(null);
+  }
+
+  function showToast(text: string) {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    setToast(text);
+    toastTimer.current = window.setTimeout(() => {
+      toastTimer.current = null;
+      setToast(null);
+    }, 2_200);
+  }
+
+  function changePage(nextPage: Page) {
+    clearToast();
+    setMode(nextPage);
+  }
 
   const unread = new Map<string, number>();
   let totalUnread = 0;
@@ -136,10 +164,12 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
   const previous = opened && matches[(firstAtOrAfterOpened < 0 ? matches.length : firstAtOrAfterOpened) - 1];
   const next = opened && matches.find((article) => compareArticles(article, opened) > 0);
   const { isMobile, workspace, preview } = useMobilePageTurn({
-    page, opened, previous, next, dialogOpen: Boolean(dialog), changePage: setMode, openArticle: open
+    page, opened, previous, next, dialogOpen: Boolean(dialog), changePage, openArticle: open,
+    onReachEnd: () => { if (opened && isSubscriptionScope) showToast('最後の記事です'); }
   });
 
   function select(next: Scope) {
+    clearToast();
     setScope(next);
     setSelected(null);
     setMode('list');
@@ -155,6 +185,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
     if (!result) return false;
     remember(id);
     if (signal?.aborted) return false;
+    clearToast();
     setSelected(id);
     setMode('reader');
     return true;
@@ -187,14 +218,19 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
         (event.target as HTMLElement | null)?.closest('input,textarea,select,[contenteditable]')) return;
       const index = matches.findIndex((article) => articleID(article) === selected);
       switch (event.key.toLowerCase()) {
-        case 'j': if (matches[index + 1]) void open(matches[index + 1]); break;
+        case 'j': {
+          const target = opened ? next : matches[0];
+          if (target) void open(target);
+          else if (opened && isSubscriptionScope) showToast('最後の記事です');
+          break;
+        }
         case 'k': if (matches[index < 0 ? matches.length - 1 : index - 1]) void open(matches[index < 0 ? matches.length - 1 : index - 1]); break;
         case 'm': if (opened) void toggleRead(opened); break;
         case 's': if (opened) toggleSaved(opened); break;
         case 'v': if (opened?.entry.link) window.open(opened.entry.link, '_blank', 'noopener,noreferrer'); break;
         case 'r': void refresh(); break;
         case '/': search.current?.focus(); break;
-        case 'escape': setMode('list'); setSelected(null); break;
+        case 'escape': changePage('list'); setSelected(null); break;
         default: return;
       }
       event.preventDefault();
@@ -218,7 +254,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
   function renderArticle(article: Article, isPreview = false) {
     return <article>
       <div className="reader-toolbar">
-        <button className="mobile-only text-button back" onClick={() => setMode('list')}>‹ 記事一覧に戻る</button>
+        <button className="mobile-only text-button back" onClick={() => changePage('list')}>‹ 記事一覧に戻る</button>
         <button className="subtle" disabled={library.busy} onClick={() => void toggleRead(article)}>{article.isRead ? '未読にする' : '既読にする'}</button>
         <button className="subtle" disabled={library.busy} onClick={() => toggleSaved(article)}>{article.isSaved ? '保存を解除' : '♡ 保存'}</button>
       </div>
@@ -267,14 +303,14 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
       </div>
       <footer className="sidebar-footer">
         <button className="text-button" onClick={() => setDialog({ kind: 'manage' })}>購読を管理</button>
-        <button className="mobile-only text-button" onClick={() => setMode('list')}>記事一覧へ</button>
+        <button className="mobile-only text-button" onClick={() => changePage('list')}>記事一覧へ</button>
       </footer>
     </nav>
     <Divider pane="sidebar" width={sidebarWidth} change={(value) => resize('sidebar', value)} />
 
     <section className="items pane" data-screen="list" inert={isMobile && page !== 'list'} aria-labelledby="scope-title">
       <header className="list-header">
-        <button className="mobile-only text-button back" onClick={() => setMode('feeds')}>‹ 購読先</button>
+        <button className="mobile-only text-button back" onClick={() => changePage('feeds')}>‹ 購読先</button>
         <div className="title-row"><h1 id="scope-title">{title}</h1><span>{matches.length} 件</span></div>
         <div className="list-controls">
           <label className="search"><span aria-hidden="true">⌕</span>
@@ -316,6 +352,7 @@ export function Reader({ snapshot, library }: { snapshot: Snapshot; library: Lib
       {preview && <div className="reader pane" data-screen="preview" inert aria-hidden="true">{renderArticle(preview, true)}</div>}
       <div className="page-fold" aria-hidden="true" hidden />
     </>}
+    {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
     {dialog && <LibraryDialog dialog={dialog} snapshot={snapshot} library={library} close={() => setDialog(null)}
       selectFeed={(value) => select({ kind: 'feed', value })} />}
   </main>;

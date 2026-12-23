@@ -390,3 +390,82 @@ test('スマホの本文は右スワイプで前の記事、左スワイプで�
   await touch.swipe(300, 400, 70, 400);
   await waitForArticle('A');
 });
+
+test('購読フィード・フォルダの最後の記事から次へ進もうとしたときだけトーストを表示する', async (t) => {
+  const library = createLibrary(':memory:', { fetchFeed: async (url) => ({
+    url, title: '制作ノート', websiteURL: url, entries: ['A', 'B'].map((letter, index) => ({
+      id: letter, title: '記事 ' + letter, content: '本文 ' + letter, summary: '',
+      publishedAt: Date.UTC(2026, 10, 23 - index)
+    }))
+  }) });
+  const hosts = [];
+  const server = createHTTPServer({ ...options, library, hosts });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await server.close();
+    await library.close();
+  });
+  await library.execute({ operation: 'add', url: 'https://example.org/rss', folder: '技術' });
+  await server.listen({ host, port: 0 });
+  hosts.push(host + ':' + server.server.address().port);
+  const base = 'http://' + hosts[0];
+  browser = await engine.launch();
+
+  const desktop = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+  await signIn(desktop, base);
+  const desktopToast = desktop.locator('.toast');
+  const desktopReader = desktop.getByRole('region', { name: '記事本文' });
+  await desktop.keyboard.press('j');
+  await desktopReader.getByRole('heading', { name: '記事 A' }).waitFor();
+  await desktop.keyboard.press('j');
+  await desktopReader.getByRole('heading', { name: '記事 B' }).waitFor();
+  await desktop.keyboard.press('j');
+  assert.equal(await desktopToast.count(), 0);
+
+  const sidebar = desktop.getByRole('navigation', { name: '購読先' });
+  await sidebar.locator('.nav-row').filter({ hasText: '技術' }).click();
+  await desktop.keyboard.press('j');
+  await desktopReader.getByRole('heading', { name: '記事 A' }).waitFor();
+  await desktop.keyboard.press('j');
+  await desktopReader.getByRole('heading', { name: '記事 B' }).waitFor();
+  await desktop.keyboard.press('j');
+  await desktopToast.filter({ hasText: '最後の記事です' }).waitFor({ timeout: 2_000 });
+  await desktop.keyboard.press('k');
+  await desktopReader.getByRole('heading', { name: '記事 A' }).waitFor();
+  await desktopToast.waitFor({ state: 'detached', timeout: 2_000 });
+
+  await sidebar.getByRole('button', { name: /^制作ノート/ }).click();
+  await desktop.getByRole('button', { name: /記事 B/ }).click();
+  await desktopReader.getByRole('heading', { name: '記事 B' }).waitFor();
+  await desktop.keyboard.press('j');
+  await desktopToast.filter({ hasText: '最後の記事です' }).waitFor({ timeout: 2_000 });
+  await desktopToast.waitFor({ state: 'detached', timeout: 4_000 });
+
+  await library.execute({
+    operation: 'readMany',
+    ids: library.state().snapshot.articles.map((article) => article.subscriptionID + '/' + article.entry.id),
+    value: false
+  });
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await signIn(mobile, base);
+  const touch = await touchGesture(mobile);
+  const mobileToast = mobile.locator('.toast');
+  const mobileReaderPane = mobile.getByRole('region', { name: '記事本文' });
+
+  await mobile.getByRole('button', { name: /記事 B/ }).tap();
+  await mobileReaderPane.getByRole('heading', { name: '記事 B' }).waitFor();
+  await touch.swipe(300, 400, 70, 400);
+  assert.equal(await mobileToast.count(), 0);
+
+  await mobile.getByRole('button', { name: '記事一覧に戻る' }).tap();
+  await mobile.getByRole('button', { name: '‹ 購読先' }).tap();
+  await mobile.getByRole('navigation', { name: '購読先' }).getByRole('button', { name: /^制作ノート/ }).tap();
+  await mobile.getByRole('button', { name: /記事 B/ }).tap();
+  await mobileReaderPane.getByRole('heading', { name: '記事 B' }).waitFor();
+  await touch.swipe(300, 400, 70, 400);
+  await mobileToast.filter({ hasText: '最後の記事です' }).waitFor({ timeout: 2_000 });
+  await touch.swipe(70, 400, 300, 400);
+  await mobileReaderPane.getByRole('heading', { name: '記事 A' }).waitFor();
+  await mobileToast.waitFor({ state: 'detached', timeout: 2_000 });
+});
