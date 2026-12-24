@@ -163,12 +163,7 @@ struct ArticleReaderView: View {
             sourceLine(article)
                 .padding(.bottom, 17)
 
-            Text(article.entry.title)
-                .font(.custom("HiraMinProN-W6", size: 26, relativeTo: .title))
-                .foregroundStyle(palette.ink)
-                .lineSpacing(4)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+            ReaderArticleTitle(title: article.entry.title, url: article.websiteURL, palette: palette)
 
             let points = heldSummary?.articleID == article.id ? heldSummary?.points : summaries?.points(for: article.id)
             if let points {
@@ -331,6 +326,40 @@ extension Article {
         return link
     }
 
+}
+
+private struct ReaderArticleTitle: View {
+    let title: String
+    let url: URL?
+    let palette: FolioPalette
+
+    @State private var isHovering = false
+
+    var body: some View {
+        if let url {
+            Link(destination: url) {
+                titleText
+                    .underline(isHovering)
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovering = $0 }
+            .help(url.absoluteString)
+            .accessibilityIdentifier("article.titleLink")
+            .accessibilityAddTraits(.isHeader)
+        } else {
+            titleText
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(.custom("HiraMinProN-W6", size: 26, relativeTo: .title))
+            .foregroundStyle(palette.ink)
+            .lineSpacing(4)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 private struct ReaderToolbarButton: View {

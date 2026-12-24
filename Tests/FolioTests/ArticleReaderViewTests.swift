@@ -95,6 +95,43 @@ struct ArticleReaderViewTests {
         #expect(!reader.configuration.websiteDataStore.isPersistent)
     }
 
+    @Test func opensTheArticleURLWhenClickingTheTitle() async throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let url = try #require(URL(string: "https://example.com/articles/library-news"))
+        let article = Article(subscriptionID: source.id, entry: .init(
+            id: "title-link", title: "図書館のお知らせ", link: url, content: "フィード本文"
+        ))
+        var openedURLs: [URL] = []
+        let window = readerWindow(article, source: source, store: nil, openURL: OpenURLAction {
+            openedURLs.append($0)
+            return .handled
+        })
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        try click(x: 90, fromTop: 148, in: window)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(openedURLs == [url])
+    }
+
+    @Test func ignoresTitleClicksWhenArticleHasNoWebURL() async throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let article = Article(subscriptionID: source.id, entry: .init(
+            id: "title-no-link", title: "図書館のお知らせ", link: URL(string: "javascript:alert(1)"), content: "フィード本文"
+        ))
+        var openedURLs: [URL] = []
+        let window = readerWindow(article, source: source, store: nil, openURL: OpenURLAction {
+            openedURLs.append($0)
+            return .handled
+        })
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        try click(x: 90, fromTop: 148, in: window)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(openedURLs.isEmpty)
+    }
+
     @Test func opensTheOriginalInTheBrowserOrInTheArticlePane() async throws {
         let source = Subscription(title: "配信元", url: nil)
         let url = try #require(URL(string: "http://127.0.0.1:1/article"))
