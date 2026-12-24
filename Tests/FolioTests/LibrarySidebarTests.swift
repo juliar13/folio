@@ -26,6 +26,35 @@ struct LibrarySidebarTests {
         }
     }
 
+    @Test func clickingTheFolioIconOpensTheWebAppURL() async throws {
+        let library = ReaderLibrary(client: FeedClient())
+        let webURL = URL(string: "http://192.168.1.23:8787")!
+        var openedURLs: [URL] = []
+        let sidebar = LibrarySidebar(
+            library: library, scope: .all, webURL: webURL, select: { _ in }, add: {}, refresh: {},
+            editCategory: { _ in }, removeFeed: { _ in }, removeSamples: {},
+            editFolder: { _ in }, deleteFolder: { _ in },
+            collapsedCategories: .constant([]), categoriesShowingFeedsWithoutUnread: .constant([])
+        )
+        .environment(\.openURL, OpenURLAction { url in
+            openedURLs.append(url)
+            return .handled
+        })
+        let window = sidebarWindow(sidebar)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        try await click(atX: 36, fromTop: 65, in: window)
+        #expect(openedURLs == [webURL])
+    }
+
+    @Test func webURLUsesConfiguredSharedServerAndFallsBackToLocalServer() {
+        #expect(SharedLibraryPreferences.webURL(for: "") == URL(string: "http://127.0.0.1:8787")!)
+        #expect(SharedLibraryPreferences.webURL(for: "http://192.168.1.23:8787/") == URL(string: "http://192.168.1.23:8787")!)
+        #expect(SharedLibraryPreferences.webURL(for: "https://192.168.1.23:8787") == URL(string: "https://192.168.1.23:8787")!)
+        #expect(SharedLibraryPreferences.webURL(for: "not a url") == URL(string: "http://127.0.0.1:8787")!)
+    }
+
     @Test func emptyLibraryOffersFolderCreationAndShowsAnEmptyFolder() async throws {
         let library = ReaderLibrary(client: FeedClient())
         let selection = SidebarSelection()

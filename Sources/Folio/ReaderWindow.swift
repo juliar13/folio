@@ -13,6 +13,7 @@ struct ReaderWindow: View {
     @Bindable var navigation: ReaderNavigation
     let shortcuts: ReaderShortcuts
     @Binding var showsSidebar: Bool
+    let webURL: URL
     @AppStorage("ReaderSidebarWidth") private var preferredSidebarWidth: Double?
     @AppStorage("ReaderArticleListWidth") private var preferredListWidth: Double?
     @State private var paneDrag: (divider: ReaderPaneWidths.Divider, translation: CGFloat)?
@@ -27,11 +28,15 @@ struct ReaderWindow: View {
     @State private var markAllReadRequest: (scope: ReaderScope, title: String)?
     @State private var toast: ReaderToast?
 
-    init(library: ReaderLibrary, navigation: ReaderNavigation, shortcuts: ReaderShortcuts, showsSidebar: Binding<Bool>) {
+    init(
+        library: ReaderLibrary, navigation: ReaderNavigation, shortcuts: ReaderShortcuts,
+        showsSidebar: Binding<Bool>, webURL: URL = SharedLibraryPreferences.localEndpoint
+    ) {
         self.library = library
         self.navigation = navigation
         self.shortcuts = shortcuts
         _showsSidebar = showsSidebar
+        self.webURL = webURL
         // The bundled preview starts open without marking any real article as read.
         let hasSubscriptions = library.snapshot.subscriptions.contains { $0.url != nil }
         let sample = hasSubscriptions ? nil : library.snapshot.articles.first {
@@ -193,7 +198,7 @@ struct ReaderWindow: View {
             HStack(spacing: 0) {
                 if showsSidebar {
                     LibrarySidebar(
-                        library: library, scope: scope, select: selectScope,
+                        library: library, scope: scope, webURL: webURL, select: selectScope,
                         add: { navigation.dialog = .add },
                         refresh: { _ = refreshFeeds() },
                         editCategory: { navigation.dialog = .category($0) },

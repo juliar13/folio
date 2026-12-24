@@ -7,7 +7,11 @@ import Security
 struct SharedLibraryPreferences {
     static let legacyAddressKey = "FolioSharedLibraryAddress"
     static let legacySourceKey = "FolioUsesLocalServerKey"
-    private static let localEndpoint = URL(string: "http://127.0.0.1:8787")!
+    static let localEndpoint = URL(string: "http://127.0.0.1:8787")!
+
+    static func webURL(for address: String) -> URL {
+        SharedLibraryClient.endpoint(address) ?? localEndpoint
+    }
 
     typealias Connection = (endpoint: URL, key: String?)
 
