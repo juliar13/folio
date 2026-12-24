@@ -62,6 +62,7 @@ struct LibrarySidebar: View {
     @Environment(\.colorScheme) private var colorScheme
     let library: ReaderLibrary
     let scope: ReaderScope
+    var webURL: URL = SharedLibraryPreferences.localEndpoint
     let select: (ReaderScope) -> Void
     let add: () -> Void
     let refresh: () -> Void
@@ -81,7 +82,7 @@ struct LibrarySidebar: View {
         let feeds = SidebarFeeds(snapshot: library.snapshot)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                FolioMark()
+                FolioMarkLink(url: webURL)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Folio")
                         .font(.system(size: 24, weight: .semibold, design: .serif))
@@ -92,12 +93,12 @@ struct LibrarySidebar: View {
                         .tracking(0.5)
                         .foregroundStyle(palette.muted)
                 }
+                .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 18)
             .padding(.top, 47)
             .padding(.bottom, 23)
-            .accessibilityElement(children: .combine)
 
             Button(action: add) {
                 Label("フィードを追加", systemImage: "plus")
@@ -352,6 +353,23 @@ struct LibrarySidebar: View {
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
+    }
+}
+
+private struct FolioMarkLink: View {
+    let url: URL
+    @State private var isHovering = false
+
+    var body: some View {
+        Link(destination: url) {
+            FolioMark()
+                .opacity(isHovering ? 0.85 : 1)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help("Web 版を開く（\(url.absoluteString)）")
+        .accessibilityLabel("Web 版を開く")
+        .accessibilityIdentifier("open-web-app")
     }
 }
 

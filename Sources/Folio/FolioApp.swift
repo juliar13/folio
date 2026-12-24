@@ -43,7 +43,10 @@ struct FolioApp: App {
 
     var body: some Scene {
         Window("Folio", id: "library") {
-            ReaderWindow(library: library, navigation: navigation, shortcuts: shortcuts, showsSidebar: $showsSidebar)
+            ReaderWindow(
+                library: library, navigation: navigation, shortcuts: shortcuts, showsSidebar: $showsSidebar,
+                webURL: SharedLibraryPreferences.webURL(for: sharedAddress)
+            )
                 .id(ObjectIdentifier(library))
                 .frame(minWidth: 930, minHeight: 610)
         }
