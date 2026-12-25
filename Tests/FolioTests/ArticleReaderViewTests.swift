@@ -132,6 +132,61 @@ struct ArticleReaderViewTests {
         #expect(openedURLs.isEmpty)
     }
 
+    @Test func providesContextMenuForArticleTitleWithLink() async throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let url = try #require(URL(string: "http://127.0.0.1:1/article"))
+        let article = Article(subscriptionID: source.id, entry: .init(
+            id: "title-context-menu", title: "図書館のお知らせ", link: url, content: "フィード本文"
+        ))
+        var openedURLs: [URL] = []
+        var copiedTexts: [String] = []
+        let window = readerWindow(article, source: source, store: nil, openURL: OpenURLAction {
+            openedURLs.append($0)
+            return .handled
+        }, copyText: {
+            copiedTexts.append($0)
+        })
+        let hosting = try #require(window.contentView)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        let menu = try contextMenu(at: 90, fromTop: 148, in: window)
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(titles == ["ブラウザで開く", "Folio内で読む", "タイトルをコピー", "リンクをコピー"])
+
+        try performMenuItem(titled: "ブラウザで開く", in: menu)
+        try performMenuItem(titled: "タイトルをコピー", in: menu)
+        try performMenuItem(titled: "リンクをコピー", in: menu)
+        try performMenuItem(titled: "Folio内で読む", in: menu)
+        try await Task.sleep(for: .milliseconds(50))
+        hosting.layoutSubtreeIfNeeded()
+
+        #expect(openedURLs == [url])
+        #expect(copiedTexts == ["図書館のお知らせ", url.absoluteString])
+        #expect(webView(in: hosting) != nil)
+    }
+
+    @Test func providesTitleCopyContextMenuWhenArticleHasNoWebURL() async throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let article = Article(subscriptionID: source.id, entry: .init(
+            id: "title-context-menu-no-link", title: "図書館のお知らせ", link: URL(string: "javascript:alert(1)"), content: "フィード本文"
+        ))
+        var copiedTexts: [String] = []
+        let window = readerWindow(article, source: source, store: nil, copyText: {
+            copiedTexts.append($0)
+        })
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        let menu = try contextMenu(at: 90, fromTop: 148, in: window)
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(titles == ["タイトルをコピー"])
+
+        try performMenuItem(titled: "タイトルをコピー", in: menu)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(copiedTexts == ["図書館のお知らせ"])
+    }
+
     @Test func opensTheOriginalInTheBrowserOrInTheArticlePane() async throws {
         let source = Subscription(title: "配信元", url: nil)
         let url = try #require(URL(string: "http://127.0.0.1:1/article"))
@@ -176,9 +231,10 @@ struct ArticleReaderViewTests {
     }
 
     private func readerWindow(_ article: Article, source: Subscription, store: ArticleSummaryStore?,
-                              openURL: OpenURLAction = OpenURLAction { _ in .discarded }) -> NSWindow {
+                              openURL: OpenURLAction = OpenURLAction { _ in .discarded },
+                              copyText: @escaping @MainActor (String) -> Void = { _ in }) -> NSWindow {
         let view = ArticleReaderView(article: article, subscription: source, summaries: store,
-                                     onToggleRead: {}, onToggleSaved: {})
+                                     onToggleRead: {}, onToggleSaved: {}, copyText: copyText)
             .frame(width: 640, height: 600)
             .environment(\.colorScheme, .light)
             .environment(\.openURL, openURL)
@@ -189,6 +245,31 @@ struct ArticleReaderViewTests {
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         return window
+    }
+
+    private func contextMenu(at x: CGFloat, fromTop: CGFloat, in window: NSWindow) throws -> NSMenu {
+        let content = try #require(window.contentView)
+        let y = content.isFlipped ? fromTop : content.bounds.height - fromTop
+        let location = content.convert(NSPoint(x: x, y: y), to: nil)
+        let event = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: location, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        var responder: NSResponder? = content.hitTest(location)
+        while let current = responder {
+            if let view = current as? NSView, let menu = view.menu(for: event) {
+                return menu
+            }
+            responder = current.nextResponder
+        }
+        Issue.record("No context menu found at (\(x), \(fromTop)).")
+        throw CancellationError()
+    }
+
+    private func performMenuItem(titled title: String, in menu: NSMenu) throws {
+        let index = try #require(menu.items.firstIndex { $0.title == title })
+        menu.performActionForItem(at: index)
     }
 
     private func webView(in view: NSView) -> WKWebView? {

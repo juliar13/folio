@@ -10,6 +10,7 @@ struct ArticleReaderView: View {
     var onGoForward: (() -> Void)?
     let onToggleRead: () -> Void
     let onToggleSaved: () -> Void
+    var copyText: @MainActor (String) -> Void = Self.copyToPasteboard
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
@@ -163,7 +164,13 @@ struct ArticleReaderView: View {
             sourceLine(article)
                 .padding(.bottom, 17)
 
-            ReaderArticleTitle(title: article.entry.title, url: article.websiteURL, palette: palette)
+            ReaderArticleTitle(
+                title: article.entry.title,
+                url: article.websiteURL,
+                palette: palette,
+                onOpenInline: { originalArticleID = article.id },
+                copyText: copyText
+            )
 
             let points = heldSummary?.articleID == article.id ? heldSummary?.points : summaries?.points(for: article.id)
             if let points {
@@ -315,6 +322,12 @@ struct ArticleReaderView: View {
     private var palette: FolioPalette {
         FolioPalette(colorScheme)
     }
+
+    private static func copyToPasteboard(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
 }
 
 extension Article {
@@ -332,23 +345,48 @@ private struct ReaderArticleTitle: View {
     let title: String
     let url: URL?
     let palette: FolioPalette
+    let onOpenInline: () -> Void
+    let copyText: @MainActor (String) -> Void
 
+    @Environment(\.openURL) private var openURL
     @State private var isHovering = false
 
     var body: some View {
-        if let url {
-            Link(destination: url) {
+        Group {
+            if let url {
+                Link(destination: url) {
+                    titleText
+                        .underline(isHovering)
+                }
+                .buttonStyle(.plain)
+                .onHover { isHovering = $0 }
+                .help(url.absoluteString)
+                .accessibilityIdentifier("article.titleLink")
+            } else {
                 titleText
-                    .underline(isHovering)
             }
-            .buttonStyle(.plain)
-            .onHover { isHovering = $0 }
-            .help(url.absoluteString)
-            .accessibilityIdentifier("article.titleLink")
-            .accessibilityAddTraits(.isHeader)
-        } else {
-            titleText
-                .accessibilityAddTraits(.isHeader)
+        }
+        .contentShape(Rectangle())
+        .textSelection(.disabled)
+        .accessibilityAddTraits(.isHeader)
+        .contextMenu {
+            if let url {
+                Button("ブラウザで開く") {
+                    openURL(url)
+                }
+                Button("Folio内で読む") {
+                    onOpenInline()
+                }
+                Divider()
+            }
+            Button("タイトルをコピー") {
+                copyText(title)
+            }
+            if let url {
+                Button("リンクをコピー") {
+                    copyText(url.absoluteString)
+                }
+            }
         }
     }
 
