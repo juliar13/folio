@@ -5,6 +5,7 @@ import Testing
 @testable import Folio
 
 @MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct ArticleListPaneTests {
     @Test(arguments: [
         (query: "", isRead: false, enabled: true),

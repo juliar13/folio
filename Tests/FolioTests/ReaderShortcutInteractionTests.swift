@@ -5,6 +5,7 @@ import Testing
 @testable import Folio
 
 @MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct ReaderShortcutInteractionTests {
     @Test func distinguishesShiftCommandAndPrintablePunctuation() throws {
         #expect(ReaderShortcutMonitor.keyCandidate(from: try key("J", [.shift])) == "shift+j")

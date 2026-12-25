@@ -2,14 +2,128 @@ name: Test Folio
 
 on:
   push:
+    branches: [main]
   pull_request:
+  schedule:
+    # Weekly compatibility check for macOS 15 / Swift 6.1.2 (Mondays 03:00 UTC)
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.filter.outputs.mac }}
+      swift_tests: ${{ steps.filter.outputs.swift_tests }}
+      build_app: ${{ steps.filter.outputs.build_app }}
+      swift_api: ${{ steps.filter.outputs.swift_api }}
+      mac_compatibility: ${{ steps.filter.outputs.mac_compatibility }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - uses: actions/checkout@v6
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed files
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          swift_tests=false
+          build_app=false
+          swift_api=false
+          mac_compatibility=false
+          web=false
+
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            mac_compatibility=true
+          elif [[ "$EVENT_NAME" != "pull_request" ]]; then
+            swift_tests=true
+            build_app=true
+            swift_api=true
+            mac_compatibility=true
+            web=true
+          else
+            if changed_files="$(git -c core.quotepath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null || git -c core.quotepath=false diff --name-only "HEAD^1...HEAD^2" 2>/dev/null)"; then
+              while IFS= read -r file; do
+                [[ -z "$file" ]] && continue
+                case "$file" in
+                  .github/workflows/test.yml)
+                    swift_tests=true
+                    build_app=true
+                    swift_api=true
+                    web=true
+                    ;;
+                  Package.swift)
+                    swift_tests=true
+                    build_app=true
+                    swift_api=true
+                    ;;
+                  Sources/Folio/Resources/*)
+                    swift_tests=true
+                    build_app=true
+                    ;;
+                  Sources/FolioCore/*|Tests/FolioCoreTests/SharedLibraryTests.swift)
+                    swift_tests=true
+                    swift_api=true
+                    ;;
+                  Sources/*|Tests/FolioCoreTests/*|Tests/FolioTests/*)
+                    swift_tests=true
+                    ;;
+                  Scripts/*|Tests/BuildAppTests.sh)
+                    build_app=true
+                    ;;
+                  web/src/server/*|web/db/*|web/tests/integration/*|web/package.json|web/package-lock.json)
+                    web=true
+                    swift_api=true
+                    ;;
+                  web/*)
+                    web=true
+                    ;;
+                esac
+              done <<< "$changed_files"
+            else
+              swift_tests=true
+              build_app=true
+              swift_api=true
+              web=true
+            fi
+          fi
+
+          mac=false
+          if [[ "$swift_tests" == "true" || "$build_app" == "true" || "$swift_api" == "true" ]]; then
+            mac=true
+          fi
+
+          {
+            echo "mac=$mac"
+            echo "swift_tests=$swift_tests"
+            echo "build_app=$build_app"
+            echo "swift_api=$swift_api"
+            echo "mac_compatibility=$mac_compatibility"
+            echo "web=$web"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Selected targets: mac=$mac (swift_tests=$swift_tests, build_app=$build_app, swift_api=$swift_api), mac_compatibility=$mac_compatibility, web=$web"
+
   mac:
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-26
+    timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -22,18 +136,30 @@ jobs:
           xcodebuild -version
           swift --version
       - uses: actions/setup-node@v6
+        if: needs.changes.outputs.swift_api == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: swift test
-      - run: bash Tests/BuildAppTests.sh
-      - run: npm --prefix web ci
-      - run: npm --prefix web run test:swift-api
+      - name: Run Swift tests
+        if: needs.changes.outputs.swift_tests == 'true'
+        run: swift test --no-parallel
+      - name: Test app bundle build and install
+        if: needs.changes.outputs.build_app == 'true'
+        run: bash Tests/BuildAppTests.sh
+      - name: Install web dependencies for Swift API test
+        if: needs.changes.outputs.swift_api == 'true'
+        run: npm --prefix web ci
+      - name: Run Swift API integration test
+        if: needs.changes.outputs.swift_api == 'true'
+        run: npm --prefix web run test:swift-api
 
   # Swift 6.1.2 previously crashed during IR generation for the feed update toggle.
   mac-compatibility:
+    needs: changes
+    if: needs.changes.outputs.mac_compatibility == 'true'
     runs-on: macos-15
+    timeout-minutes: 10
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
@@ -44,8 +170,11 @@ jobs:
       - run: swift build --product Folio
 
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     # Check both browser downloads against the locked Playwright before changing Ubuntu.
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:

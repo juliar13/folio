@@ -4,6 +4,7 @@ import SwiftUI
 import Testing
 @testable import Folio
 
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct ReaderPaneWidthsTests {
     @Test func theSidebarDividerResizesItsAdjacentPanes() {
         let initial = ReaderPaneWidths(windowWidth: 1240, showsSidebar: true)

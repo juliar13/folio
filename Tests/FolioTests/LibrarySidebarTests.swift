@@ -5,6 +5,7 @@ import Testing
 @testable import Folio
 
 @MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct LibrarySidebarTests {
     @Observable fileprivate final class SidebarSelection {
         var scope = ReaderScope.all
@@ -115,6 +116,7 @@ struct LibrarySidebarTests {
                                      collapsedCategories: .constant(collapsed ? ["Blog"] : []),
                                      categoriesShowingFeedsWithoutUnread: .constant([]))
         let window = sidebarWindow(sidebar)
+        defer { window.orderOut(nil) }
         let hosting = try #require(window.contentView)
         let bitmap = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
         hosting.cacheDisplay(in: hosting.bounds, to: bitmap)

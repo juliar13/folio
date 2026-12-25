@@ -5,6 +5,7 @@ import Testing
 @testable import FolioCore
 
 @MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct ArticleListRowTests {
     @Test func displaysTheSubscriptionsFaviconInTheArticleRow() async throws {
         let website = try #require(URL(string: "https://blog.example/journal/"))
