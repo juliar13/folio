@@ -6,6 +6,7 @@ import WebKit
 @testable import FolioCore
 
 @MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct ArticleReaderViewTests {
     @Test func displaysArticleTitlesBeyondTwoLines() throws {
         let source = Subscription(title: "配信元", url: nil)
@@ -55,6 +56,7 @@ struct ArticleReaderViewTests {
             """
         ))
         let window = readerWindow(article, source: source, store: nil)
+        defer { window.orderOut(nil) }
         let hosting = try #require(window.contentView)
         let player = try #require(webView(in: hosting))
 
@@ -75,6 +77,7 @@ struct ArticleReaderViewTests {
             """, imageURL: photo
         ))
         let window = readerWindow(article, source: source, store: nil)
+        defer { window.orderOut(nil) }
         let hosting = try #require(window.contentView)
         let reader = try #require(webView(in: hosting))
         var images: [String]?
@@ -224,6 +227,7 @@ struct ArticleReaderViewTests {
 
     private func render(_ article: Article, source: Subscription, store: ArticleSummaryStore) throws -> Data {
         let window = readerWindow(article, source: source, store: store)
+        defer { window.orderOut(nil) }
         let hosting = try #require(window.contentView)
         let image = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
         hosting.cacheDisplay(in: hosting.bounds, to: image)
