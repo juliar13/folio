@@ -89,3 +89,14 @@ npm --prefix web run test:swift-api
 実行環境は [test.yml](.github/workflows/test.yml) で指定します。Mac の通常テストは macOS 26 と Xcode 26.6 を使います。macOS 15 と Xcode 16.4 でもアプリをビルドし、Swift 6.1.2 で発生した設定画面のコンパイルエラーの再発を検出します。Xcode を更新するときは [GitHub のランナー一覧](https://github.com/actions/runner-images#available-images) から対象イメージの収録版を確認し、`runs-on` と `DEVELOPER_DIR` を合わせて見直してください。
 
 Web のテストは Ubuntu 24.04 上で、`npm ci` が `web/package-lock.json` から復元した Playwright を使います。Ubuntu または Playwright の更新時は、PR 上で Chromium と WebKit のインストールと両方の操作テストが通ることを確認してください。
+
+### シークレット検出（gitleaks）
+
+API キーや秘密鍵、認証情報を含む DB 接続文字列、HTTP 認証ヘッダーの誤コミットを防ぐため、[.gitleaks.toml](.gitleaks.toml) のルールでローカルの pre-commit フックと GitHub Actions（[secret-scan.yml](.github/workflows/secret-scan.yml)）の両方から `gitleaks` を実行します。
+
+ローカルでフックを有効にするには、次を実行します。
+
+```sh
+brew install gitleaks
+./Scripts/setup-hooks.sh
+```
