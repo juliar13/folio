@@ -47,7 +47,7 @@ private struct ArticleHTMLWebView: NSViewRepresentable {
         observer.observe(content);
         """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
 
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = InlineArticleWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.underPageBackgroundColor = NSColor(palette.paper)
         return view

@@ -60,6 +60,7 @@ struct ArticleReaderViewTests {
         let hosting = try #require(window.contentView)
         let player = try #require(webView(in: hosting))
 
+        #expect(player is InlineArticleWebView)
         #expect(!player.configuration.websiteDataStore.isPersistent)
         #expect(player.configuration.mediaTypesRequiringUserActionForPlayback == .all)
     }
@@ -96,6 +97,61 @@ struct ArticleReaderViewTests {
         #expect(link == "https://example.com/related")
         #expect(order == 4)
         #expect(!reader.configuration.websiteDataStore.isPersistent)
+    }
+
+    @Test func scrollsTheArticleFromTheHTMLBodyMarginsAndToolbar() async throws {
+        let source = Subscription(title: "配信元", url: nil)
+        let url = try #require(URL(string: "http://127.0.0.1:1/article"))
+        let article = Article(subscriptionID: source.id, entry: FeedEntry(
+            id: "long-html", title: "写真の記事", link: url,
+            content: #"<img src="/photo.jpg" alt="本文の写真">"# +
+                String(repeating: "<p><strong>長い記事の本文</strong></p>", count: 60)
+        ))
+        var openedURL: URL?
+        let window = readerWindow(article, source: source, store: nil, openURL: OpenURLAction {
+            openedURL = $0
+            return .handled
+        })
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        let hosting = try #require(window.contentView)
+        let body = try #require(webView(in: hosting))
+        let scroll = try #require(body.enclosingScrollView)
+        for _ in 0..<100 {
+            if body.bounds.height > hosting.bounds.height { break }
+            try await Task.sleep(for: .milliseconds(20))
+            hosting.layoutSubtreeIfNeeded()
+        }
+        try #require(body.bounds.height > hosting.bounds.height)
+
+        // Reserve the photo's area without depending on a remote image download.
+        _ = try await body.evaluateJavaScript("document.images[0].style.cssText = 'width: 100%; height: 240px'")
+        window.displayIfNeeded()
+
+        let center = NSPoint(x: 320, y: 300)
+        let margin = NSPoint(x: 12, y: 300)
+        let toolbar = NSPoint(x: 320, y: hosting.bounds.height - 28)
+        let steps: [(NSPoint, Int32)] = [(center, -10), (margin, -10), (toolbar, -10), (center, 10)]
+        for (point, delta) in steps {
+            let before = scroll.contentView.bounds.minY
+            let target = try #require(hosting.hitTest(point))
+            if point == center {
+                try #require(target === body || target.isDescendant(of: body))
+            }
+            try wheel(delta, over: target)
+            for _ in 0..<50 {
+                if scroll.contentView.bounds.minY != before { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let after = scroll.contentView.bounds.minY
+            #expect(delta < 0 ? after > before : after < before, "Wheel at \(point)")
+        }
+
+        // The pinned toolbar should still receive clicks above the scrolled HTML.
+        hosting.layoutSubtreeIfNeeded()
+        try click(x: scroll.contentView.frame.maxX - 43, fromTop: 28, in: window)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(openedURL == url)
     }
 
     @Test func opensTheArticleURLWhenClickingTheTitle() async throws {
@@ -278,6 +334,13 @@ struct ArticleReaderViewTests {
 
     private func webView(in view: NSView) -> WKWebView? {
         (view as? WKWebView) ?? view.subviews.lazy.compactMap { webView(in: $0) }.first
+    }
+
+    private func wheel(_ delta: Int32, over target: NSView) throws {
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                        wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
+        let event = try #require(NSEvent(cgEvent: wheel))
+        target.scrollWheel(with: event)
     }
 
     private func click(x: CGFloat, fromTop: CGFloat, in window: NSWindow) throws {

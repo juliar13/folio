@@ -59,7 +59,7 @@ private struct XPostWebView: NSViewRepresentable {
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.userContentController.add(context.coordinator, name: "embedHeight")
 
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = InlineArticleWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.underPageBackgroundColor = NSColor(palette.paper)
         webView.loadHTMLString(html, baseURL: nil)

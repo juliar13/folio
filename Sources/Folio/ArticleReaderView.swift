@@ -3,6 +3,8 @@ import FolioCore
 import SwiftUI
 
 struct ArticleReaderView: View {
+    private static let toolbarHeight: CGFloat = 56
+
     var article: Article?
     var subscription: Subscription?
     let summaries: ArticleSummaryStore?
@@ -19,13 +21,12 @@ struct ArticleReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-
             if let article {
                 readerContent(for: article)
                     .id(article.id)
                     .accessibilityIdentifier("article.reader")
             } else {
+                toolbar
                 emptyReader
             }
         }
@@ -45,8 +46,11 @@ struct ArticleReaderView: View {
             .accessibilityHidden(originalURL != nil)
             .overlay {
                 if let originalURL {
-                    ReaderOriginalPage(url: originalURL, palette: palette) { originalArticleID = nil }
-                        .id(originalURL)
+                    VStack(spacing: 0) {
+                        toolbar
+                        ReaderOriginalPage(url: originalURL, palette: palette) { originalArticleID = nil }
+                            .id(originalURL)
+                    }
                 }
             }
     }
@@ -54,13 +58,20 @@ struct ArticleReaderView: View {
     @ViewBuilder
     private func readerScroll(for article: Article) -> some View {
         let scroll = ScrollView {
-            articlePage(article)
-                .frame(maxWidth: 660, alignment: .leading)
-                .padding(.horizontal, 38)
-                .padding(.top, 39)
-                .padding(.bottom, 52)
-                .frame(maxWidth: .infinity, alignment: .top)
+            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    articlePage(article)
+                        .frame(maxWidth: 660, alignment: .leading)
+                        .padding(.horizontal, 38)
+                        .padding(.top, 39)
+                        .padding(.bottom, 52)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                } header: {
+                    toolbar.background(palette.paper)
+                }
+            }
         }
+        .contentMargins(.top, Self.toolbarHeight, for: .scrollIndicators)
         if #available(macOS 15, *) {
             scroll.onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y > geometry.contentInsets.top + 24
@@ -131,7 +142,7 @@ struct ArticleReaderView: View {
         }
         .font(.system(size: 12))
         .padding(.horizontal, 28)
-        .frame(height: 56)
+        .frame(height: Self.toolbarHeight)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(palette.line)
